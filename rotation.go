@@ -2,38 +2,59 @@ package log
 
 import (
 	"compress/gzip"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
-	"sort"
+	"strings"
 	"sync"
 	"time"
 )
 
+// backupTimeFormat is the timestamp appended to a rotated file's name.
+// Parsing takes the layout without the fraction: time.Parse then accepts names
+// with or without one, and earlier versions wrote names without.
+const (
+	backupTimeFormat = backupTimeLayout + ".000000000"
+	backupTimeLayout = "2006-01-02T15-04-05"
+)
+
 // rotatingWriter implements log rotation based on size, age, and backup count.
 type rotatingWriter struct {
-	writer      io.Writer
 	config      *RotationConfig
 	currentFile *os.File
 	currentSize int64
 	mu          sync.Mutex
 	filename    string
+	perm        os.FileMode // of the original file, reused for every file created
+	lastRotated time.Time
+
+	// Compression and cleanup run in the background, one rotation at a time.
+	tidying sync.WaitGroup
+	tidyMu  sync.Mutex
 }
 
-// newRotatingWriter creates a new rotating writer.
+// newRotatingWriter wraps w in a rotating writer. Only regular files can be
+// renamed and reopened by path, so anything else (stderr, pipes, devices,
+// non-file writers) is returned unchanged.
 func newRotatingWriter(w io.Writer, config *RotationConfig) io.Writer {
-	// If the writer is not a file, we can't rotate
 	file, ok := w.(*os.File)
 	if !ok {
 		return w
 	}
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return w
+	}
 
 	return &rotatingWriter{
-		writer:      w,
 		config:      config,
 		currentFile: file,
+		currentSize: info.Size(),
 		filename:    file.Name(),
+		perm:        info.Mode().Perm(),
 	}
 }
 
@@ -42,8 +63,8 @@ func (rw *rotatingWriter) Write(p []byte) (n int, err error) {
 	rw.mu.Lock()
 	defer rw.mu.Unlock()
 
-	// Check if rotation is needed
-	if rw.shouldRotate(len(p)) {
+	// currentFile is nil after a rotation that could not reopen the log.
+	if rw.currentFile == nil || rw.shouldRotate(len(p)) {
 		if err := rw.rotate(); err != nil {
 			return 0, err
 		}
@@ -66,103 +87,155 @@ func (rw *rotatingWriter) shouldRotate(writeSize int) bool {
 	return rw.currentSize+int64(writeSize) > maxBytes
 }
 
-// rotate performs the log rotation.
+// rotate moves the log aside and opens a fresh one. It returns an error only
+// when no log file could be opened; every other failure is reported on stderr
+// and logging continues.
 func (rw *rotatingWriter) rotate() error {
-	// Close current file
 	if rw.currentFile != nil {
-		rw.currentFile.Close()
-	}
-
-	// Rename current file with timestamp
-	timestamp := time.Now().Format("2006-01-02T15-04-05")
-	rotatedName := fmt.Sprintf("%s.%s", rw.filename, timestamp)
-
-	if err := os.Rename(rw.filename, rotatedName); err != nil && !os.IsNotExist(err) {
-		return err
-	}
-
-	// Compress if configured
-	if rw.config.Compress {
-		if err := rw.compressFile(rotatedName); err != nil {
-			// Log error but don't fail
-			_ = err
+		if err := rw.currentFile.Close(); err != nil {
+			rw.report(err)
 		}
+		rw.currentFile = nil
 	}
 
-	// Clean up old files
-	rw.cleanupOldFiles()
+	rotatedName := rw.backupName()
+	renameErr := os.Rename(rw.filename, rotatedName)
 
-	// Open new file
-	f, err := os.OpenFile(rw.filename, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+	f, err := os.OpenFile(rw.filename, os.O_CREATE|os.O_WRONLY|os.O_APPEND, rw.perm)
 	if err != nil {
-		return err
+		return fmt.Errorf("reopening log file: %w", err)
+	}
+	rw.currentFile = f
+	// Reset even when the rename failed: logging continues in the old file and
+	// rotation is retried after another MaxSize bytes instead of on every write.
+	rw.currentSize = 0
+
+	if renameErr != nil {
+		// A missing log (removed externally) leaves nothing to rotate.
+		if !errors.Is(renameErr, fs.ErrNotExist) {
+			rw.report(renameErr)
+		}
+		return nil
 	}
 
-	rw.currentFile = f
-	rw.currentSize = 0
+	// ponytail: one goroutine per rotation, queued on tidyMu; use a single
+	// worker if rotations ever outpace compression.
+	rw.tidying.Go(func() { rw.tidy(rotatedName) })
 	return nil
 }
 
-// compressFile compresses a log file.
+// tidy compresses a fresh backup and removes surplus ones. It runs outside the
+// write lock so that compressing a large backup does not stall logging.
+func (rw *rotatingWriter) tidy(rotatedName string) {
+	rw.tidyMu.Lock()
+	defer rw.tidyMu.Unlock()
+
+	if rw.config.Compress {
+		if err := rw.compressFile(rotatedName); err != nil {
+			rw.report(err)
+		}
+	}
+	rw.cleanupOldFiles()
+}
+
+// Close waits for pending compression and cleanup, then closes the log file.
+func (rw *rotatingWriter) Close() error {
+	rw.tidying.Wait()
+
+	rw.mu.Lock()
+	defer rw.mu.Unlock()
+	if rw.currentFile == nil {
+		return nil
+	}
+	err := rw.currentFile.Close()
+	rw.currentFile = nil
+	return err
+}
+
+// report prints a rotation failure to stderr. Returning it from Write instead
+// would drop the log line that triggered the rotation.
+func (rw *rotatingWriter) report(err error) {
+	fmt.Fprintf(os.Stderr, "log: rotating %s: %v\n", rw.filename, err)
+}
+
+// backupName returns a name no earlier rotation of this writer has used.
+func (rw *rotatingWriter) backupName() string {
+	now := time.Now()
+	if !now.After(rw.lastRotated) {
+		now = rw.lastRotated.Add(time.Nanosecond)
+	}
+	rw.lastRotated = now
+	return rw.filename + "." + now.Format(backupTimeFormat)
+}
+
+// compressFile gzips a rotated file and removes the original. The original
+// goes only after the compressed copy is completely written and closed; on
+// any failure it stays and the partial copy is removed.
 func (rw *rotatingWriter) compressFile(filename string) error {
 	src, err := os.Open(filename)
 	if err != nil {
 		return err
 	}
-	defer src.Close()
 
-	dst, err := os.Create(filename + ".gz")
+	dst, err := os.OpenFile(filename+".gz", os.O_CREATE|os.O_WRONLY|os.O_TRUNC, rw.perm)
 	if err != nil {
-		return err
+		return errors.Join(err, src.Close())
 	}
-	defer dst.Close()
 
 	gzw := gzip.NewWriter(dst)
-	defer gzw.Close()
-
-	if _, err := io.Copy(gzw, src); err != nil {
-		return err
+	_, err = io.Copy(gzw, src)
+	if err = errors.Join(err, gzw.Close(), dst.Close(), src.Close()); err != nil {
+		return errors.Join(err, os.Remove(dst.Name()))
 	}
 
-	// Remove original file
 	return os.Remove(filename)
 }
 
-// cleanupOldFiles removes old log files based on MaxBackups and MaxAge.
-func (rw *rotatingWriter) cleanupOldFiles() {
+// backup is a file this writer rotated.
+type backup struct {
+	path string
+	time time.Time
+}
+
+// backups returns the rotated files, newest first. A file counts only if its
+// name is the log name followed by a rotation timestamp.
+func (rw *rotatingWriter) backups() []backup {
 	dir := filepath.Dir(rw.filename)
-	base := filepath.Base(rw.filename)
+	prefix := filepath.Base(rw.filename) + "."
 
-	files, err := filepath.Glob(filepath.Join(dir, base+".*"))
+	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return
+		rw.report(err)
+		return nil
 	}
 
-	// Sort files by modification time
-	sort.Slice(files, func(i, j int) bool {
-		fi, _ := os.Stat(files[i])
-		fj, _ := os.Stat(files[j])
-		return fi.ModTime().After(fj.ModTime())
-	})
-
-	// Remove files exceeding MaxBackups
-	if rw.config.MaxBackups > 0 && len(files) > rw.config.MaxBackups {
-		for _, f := range files[rw.config.MaxBackups:] {
-			os.Remove(f)
+	var found []backup
+	// ReadDir sorts by name and the timestamp sorts chronologically, so walking
+	// backwards yields newest first.
+	for i := len(entries) - 1; i >= 0; i-- {
+		stamp, ok := strings.CutPrefix(entries[i].Name(), prefix)
+		if !ok {
+			continue
 		}
-		files = files[:rw.config.MaxBackups]
+		t, err := time.ParseInLocation(backupTimeLayout, strings.TrimSuffix(stamp, ".gz"), time.Local)
+		if err != nil {
+			continue
+		}
+		found = append(found, backup{path: filepath.Join(dir, entries[i].Name()), time: t})
 	}
+	return found
+}
 
-	// Remove files exceeding MaxAge
-	if rw.config.MaxAge > 0 {
-		cutoff := time.Now().AddDate(0, 0, -rw.config.MaxAge)
-		for _, f := range files {
-			info, err := os.Stat(f)
-			if err != nil {
-				continue
-			}
-			if info.ModTime().Before(cutoff) {
-				os.Remove(f)
+// cleanupOldFiles removes rotated files exceeding MaxBackups or MaxAge.
+func (rw *rotatingWriter) cleanupOldFiles() {
+	cutoff := time.Now().AddDate(0, 0, -rw.config.MaxAge)
+
+	for i, b := range rw.backups() {
+		tooMany := rw.config.MaxBackups > 0 && i >= rw.config.MaxBackups
+		tooOld := rw.config.MaxAge > 0 && b.time.Before(cutoff)
+		if tooMany || tooOld {
+			if err := os.Remove(b.path); err != nil {
+				rw.report(err)
 			}
 		}
 	}
