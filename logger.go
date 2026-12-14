@@ -229,7 +229,8 @@ func WithHook(hook Hook) Option {
 }
 
 // output holds the writer wrappers buildHandler created, so they can be
-// flushed and closed. Writers the caller supplied are never closed.
+// flushed and closed. Writers the caller supplied are never closed, except a
+// file WithRotation took ownership of.
 type output struct {
 	buffer   *bufferedWriter // nil without WithBuffer
 	rotation *rotatingWriter // nil without WithRotation on a regular file
@@ -383,7 +384,7 @@ func NewSlogHandler(opts ...Option) slog.Handler {
 // This allows using the package's enhanced features (rotation, sampling, console
 // formatting, hooks) while maintaining a pure slog-based workflow.
 //
-// All options that work with New() also work with NewSlogHandler(), including:
+// All options that work with New() also work with NewHandler(), including:
 //   - WithLevel, WithFormat, WithWriter
 //   - WithRotation, WithSampling, WithBuffer
 //   - WithHook, WithCaller, WithoutTimestamp
@@ -400,7 +401,7 @@ func NewSlogHandler(opts ...Option) slog.Handler {
 //	logger.Info("using slog with enhanced handler")
 //
 // When WithBuffer or WithRotation is configured, the returned handler implements
-// io.Closer; call Close before the program exits.
+// io.Closer and has a Flush() error method; call Close before the program exits.
 func NewHandler(opts ...Option) slog.Handler {
 	// Create default config
 	config := &Config{
