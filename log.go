@@ -37,6 +37,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -271,20 +272,21 @@ var (
 	globalHooksLock sync.RWMutex
 )
 
-// RegisterHook registers a global hook that is called for all loggers.
+// RegisterHook registers a global hook that is called for all loggers,
+// including the default logger and loggers created before the call.
 func RegisterHook(hook Hook) {
 	globalHooksLock.Lock()
 	defer globalHooksLock.Unlock()
-	globalHooks = append(globalHooks, hook)
+	// Clip forces a new backing array, so slices already handed out by
+	// getGlobalHooks never change.
+	globalHooks = append(slices.Clip(globalHooks), hook)
 }
 
-// getGlobalHooks returns a copy of global hooks.
+// getGlobalHooks returns the global hooks. The slice must not be modified.
 func getGlobalHooks() []Hook {
 	globalHooksLock.RLock()
 	defer globalHooksLock.RUnlock()
-	hooks := make([]Hook, len(globalHooks))
-	copy(hooks, globalHooks)
-	return hooks
+	return globalHooks
 }
 
 // ContextWithLogger returns a new context with the logger attached.

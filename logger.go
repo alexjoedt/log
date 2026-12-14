@@ -281,16 +281,8 @@ func buildHandler(config *Config) slog.Handler {
 		handler = newConsoleHandler(writer, config)
 	}
 
-	// Wrap handler with hooks if any
-	if len(config.Hooks) > 0 || len(getGlobalHooks()) > 0 {
-		handler = &hookHandler{
-			handler: handler,
-			hooks:   append(getGlobalHooks(), config.Hooks...),
-			leveler: config.leveler,
-		}
-	}
-
-	return handler
+	// Always wrap: global hooks may be registered after this handler is built.
+	return &hookHandler{handler: handler, hooks: config.Hooks}
 }
 
 // New creates a new Logger with the given options.
@@ -581,11 +573,11 @@ func (mw *multiWriter) Write(p []byte) (n int, err error) {
 	return len(p), nil
 }
 
-// hookHandler wraps a handler and calls hooks before logging.
+// hookHandler wraps a handler and calls the global hooks, then the logger's
+// own hooks, before logging.
 type hookHandler struct {
 	handler slog.Handler
 	hooks   []Hook
-	leveler slog.Leveler
 }
 
 func (h *hookHandler) Enabled(ctx context.Context, level slog.Level) bool {
@@ -593,6 +585,11 @@ func (h *hookHandler) Enabled(ctx context.Context, level slog.Level) bool {
 }
 
 func (h *hookHandler) Handle(ctx context.Context, r slog.Record) error {
+	global := getGlobalHooks()
+	if len(global)+len(h.hooks) == 0 {
+		return h.handler.Handle(ctx, r)
+	}
+
 	// Create entry for hooks
 	entry := &Entry{
 		Level:   Level(r.Level),
@@ -613,9 +610,11 @@ func (h *hookHandler) Handle(ctx context.Context, r slog.Record) error {
 	})
 
 	// Call hooks
-	for _, hook := range h.hooks {
-		if err := hook(entry); err != nil {
-			return err
+	for _, hooks := range [][]Hook{global, h.hooks} {
+		for _, hook := range hooks {
+			if err := hook(entry); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -626,7 +625,6 @@ func (h *hookHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
 	return &hookHandler{
 		handler: h.handler.WithAttrs(attrs),
 		hooks:   h.hooks,
-		leveler: h.leveler,
 	}
 }
 
@@ -634,6 +632,5 @@ func (h *hookHandler) WithGroup(name string) slog.Handler {
 	return &hookHandler{
 		handler: h.handler.WithGroup(name),
 		hooks:   h.hooks,
-		leveler: h.leveler,
 	}
 }
