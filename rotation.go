@@ -114,11 +114,9 @@ func (rw *rotatingWriter) rotate() error {
 		return nil
 	}
 
-	// Compress if configured
 	if rw.config.Compress {
 		if err := rw.compressFile(rotatedName); err != nil {
-			// Log error but don't fail
-			_ = err
+			rw.report(err)
 		}
 	}
 
@@ -142,28 +140,26 @@ func (rw *rotatingWriter) backupName() string {
 	return rw.filename + "." + now.Format(backupTimeFormat)
 }
 
-// compressFile compresses a log file.
+// compressFile gzips a rotated file and removes the original. The original
+// goes only after the compressed copy is completely written and closed; on
+// any failure it stays and the partial copy is removed.
 func (rw *rotatingWriter) compressFile(filename string) error {
 	src, err := os.Open(filename)
 	if err != nil {
 		return err
 	}
-	defer src.Close()
 
 	dst, err := os.OpenFile(filename+".gz", os.O_CREATE|os.O_WRONLY|os.O_TRUNC, rw.perm)
 	if err != nil {
-		return err
+		return errors.Join(err, src.Close())
 	}
-	defer dst.Close()
 
 	gzw := gzip.NewWriter(dst)
-	defer gzw.Close()
-
-	if _, err := io.Copy(gzw, src); err != nil {
-		return err
+	_, err = io.Copy(gzw, src)
+	if err = errors.Join(err, gzw.Close(), dst.Close(), src.Close()); err != nil {
+		return errors.Join(err, os.Remove(dst.Name()))
 	}
 
-	// Remove original file
 	return os.Remove(filename)
 }
 
@@ -181,6 +177,7 @@ func (rw *rotatingWriter) backups() []backup {
 
 	entries, err := os.ReadDir(dir)
 	if err != nil {
+		rw.report(err)
 		return nil
 	}
 
@@ -209,7 +206,9 @@ func (rw *rotatingWriter) cleanupOldFiles() {
 		tooMany := rw.config.MaxBackups > 0 && i >= rw.config.MaxBackups
 		tooOld := rw.config.MaxAge > 0 && b.time.Before(cutoff)
 		if tooMany || tooOld {
-			os.Remove(b.path)
+			if err := os.Remove(b.path); err != nil {
+				rw.report(err)
+			}
 		}
 	}
 }

@@ -2,6 +2,8 @@ package log
 
 import (
 	"bytes"
+	"compress/gzip"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -201,5 +203,59 @@ func TestRotationKeepsFilePermissions(t *testing.T) {
 		if info.Mode().Perm() != 0o600 {
 			t.Errorf("%s has mode %v, want -rw-------", e.Name(), info.Mode().Perm())
 		}
+	}
+}
+
+func TestRotationCompressesBackups(t *testing.T) {
+	path, f := rotatingFile(t, "app.log", 0o644)
+
+	w := newRotatingWriter(f, &RotationConfig{MaxSize: 1, Compress: true})
+	writeChunks(t, w, 12)
+
+	matches, err := filepath.Glob(path + ".*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(matches) != 1 || !strings.HasSuffix(matches[0], ".gz") {
+		t.Fatalf("expected exactly one .gz backup, got %v", matches)
+	}
+	gz, err := os.Open(matches[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gz.Close()
+	zr, err := gzip.NewReader(gz)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(zr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, bytes.Repeat(chunk, 10)) {
+		t.Errorf("backup decompressed to %d bytes, want the 10 chunks written before rotation", len(got))
+	}
+}
+
+func TestRotationReportsFailedCompression(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores file permissions")
+	}
+	// A write-only log cannot be read back for compression.
+	path, f := rotatingFile(t, "app.log", 0o200)
+	stderr := captureStderr(t)
+
+	w := newRotatingWriter(f, &RotationConfig{MaxSize: 1, Compress: true})
+	writeChunks(t, w, 12)
+
+	if !strings.Contains(stderr(), "permission denied") {
+		t.Errorf("expected the failed compression to be reported on stderr, got %q", stderr())
+	}
+	matches, _ := filepath.Glob(path + ".*")
+	if len(matches) != 1 || strings.HasSuffix(matches[0], ".gz") {
+		t.Fatalf("expected the uncompressed backup to be kept, got %v", matches)
+	}
+	if info, err := os.Stat(matches[0]); err != nil || info.Size() != int64(10*len(chunk)) {
+		t.Errorf("backup is incomplete: %v, %v", info, err)
 	}
 }
