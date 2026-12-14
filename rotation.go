@@ -28,6 +28,7 @@ type rotatingWriter struct {
 	currentSize int64
 	mu          sync.Mutex
 	filename    string
+	perm        os.FileMode // of the original file, reused for every file created
 	lastRotated time.Time
 }
 
@@ -47,7 +48,9 @@ func newRotatingWriter(w io.Writer, config *RotationConfig) io.Writer {
 	return &rotatingWriter{
 		config:      config,
 		currentFile: file,
+		currentSize: info.Size(),
 		filename:    file.Name(),
+		perm:        info.Mode().Perm(),
 	}
 }
 
@@ -94,7 +97,7 @@ func (rw *rotatingWriter) rotate() error {
 	rotatedName := rw.backupName()
 	renameErr := os.Rename(rw.filename, rotatedName)
 
-	f, err := os.OpenFile(rw.filename, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+	f, err := os.OpenFile(rw.filename, os.O_CREATE|os.O_WRONLY|os.O_APPEND, rw.perm)
 	if err != nil {
 		return fmt.Errorf("reopening log file: %w", err)
 	}
@@ -147,7 +150,7 @@ func (rw *rotatingWriter) compressFile(filename string) error {
 	}
 	defer src.Close()
 
-	dst, err := os.Create(filename + ".gz")
+	dst, err := os.OpenFile(filename+".gz", os.O_CREATE|os.O_WRONLY|os.O_TRUNC, rw.perm)
 	if err != nil {
 		return err
 	}

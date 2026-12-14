@@ -161,3 +161,45 @@ func TestRotationKeepsLoggingWhenRenameFails(t *testing.T) {
 		t.Errorf("expected the failed rotation to be reported on stderr, got %q", stderr())
 	}
 }
+
+func TestRotationCountsBytesAlreadyInTheFile(t *testing.T) {
+	path, f := rotatingFile(t, "app.log", 0o644)
+	if _, err := f.Write(bytes.Repeat(chunk, 11)); err != nil {
+		t.Fatal(err)
+	}
+
+	w := newRotatingWriter(f, &RotationConfig{MaxSize: 1})
+	writeChunks(t, w, 1)
+
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Size() != int64(len(chunk)) {
+		t.Errorf("expected the oversized file to be rotated before the first write, log is %d bytes", info.Size())
+	}
+}
+
+func TestRotationKeepsFilePermissions(t *testing.T) {
+	path, f := rotatingFile(t, "app.log", 0o600)
+
+	w := newRotatingWriter(f, &RotationConfig{MaxSize: 1, Compress: true})
+	writeChunks(t, w, 12)
+
+	entries, err := os.ReadDir(filepath.Dir(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 2 {
+		t.Fatalf("expected the log and one backup, got %d files", len(entries))
+	}
+	for _, e := range entries {
+		info, err := e.Info()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != 0o600 {
+			t.Errorf("%s has mode %v, want -rw-------", e.Name(), info.Mode().Perm())
+		}
+	}
+}
