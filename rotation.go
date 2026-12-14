@@ -2,7 +2,10 @@ package log
 
 import (
 	"compress/gzip"
+	"errors"
+	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,7 +23,6 @@ const (
 
 // rotatingWriter implements log rotation based on size, age, and backup count.
 type rotatingWriter struct {
-	writer      io.Writer
 	config      *RotationConfig
 	currentFile *os.File
 	currentSize int64
@@ -29,16 +31,20 @@ type rotatingWriter struct {
 	lastRotated time.Time
 }
 
-// newRotatingWriter creates a new rotating writer.
+// newRotatingWriter wraps w in a rotating writer. Only regular files can be
+// renamed and reopened by path, so anything else (stderr, pipes, devices,
+// non-file writers) is returned unchanged.
 func newRotatingWriter(w io.Writer, config *RotationConfig) io.Writer {
-	// If the writer is not a file, we can't rotate
 	file, ok := w.(*os.File)
 	if !ok {
 		return w
 	}
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return w
+	}
 
 	return &rotatingWriter{
-		writer:      w,
 		config:      config,
 		currentFile: file,
 		filename:    file.Name(),
@@ -50,8 +56,8 @@ func (rw *rotatingWriter) Write(p []byte) (n int, err error) {
 	rw.mu.Lock()
 	defer rw.mu.Unlock()
 
-	// Check if rotation is needed
-	if rw.shouldRotate(len(p)) {
+	// currentFile is nil after a rotation that could not reopen the log.
+	if rw.currentFile == nil || rw.shouldRotate(len(p)) {
 		if err := rw.rotate(); err != nil {
 			return 0, err
 		}
@@ -74,18 +80,35 @@ func (rw *rotatingWriter) shouldRotate(writeSize int) bool {
 	return rw.currentSize+int64(writeSize) > maxBytes
 }
 
-// rotate performs the log rotation.
+// rotate moves the log aside and opens a fresh one. It returns an error only
+// when no log file could be opened; every other failure is reported on stderr
+// and logging continues.
 func (rw *rotatingWriter) rotate() error {
-	// Close current file
 	if rw.currentFile != nil {
-		rw.currentFile.Close()
+		if err := rw.currentFile.Close(); err != nil {
+			rw.report(err)
+		}
+		rw.currentFile = nil
 	}
 
-	// Rename current file
 	rotatedName := rw.backupName()
+	renameErr := os.Rename(rw.filename, rotatedName)
 
-	if err := os.Rename(rw.filename, rotatedName); err != nil && !os.IsNotExist(err) {
-		return err
+	f, err := os.OpenFile(rw.filename, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+	if err != nil {
+		return fmt.Errorf("reopening log file: %w", err)
+	}
+	rw.currentFile = f
+	// Reset even when the rename failed: logging continues in the old file and
+	// rotation is retried after another MaxSize bytes instead of on every write.
+	rw.currentSize = 0
+
+	if renameErr != nil {
+		// A missing log (removed externally) leaves nothing to rotate.
+		if !errors.Is(renameErr, fs.ErrNotExist) {
+			rw.report(renameErr)
+		}
+		return nil
 	}
 
 	// Compress if configured
@@ -96,18 +119,14 @@ func (rw *rotatingWriter) rotate() error {
 		}
 	}
 
-	// Clean up old files
 	rw.cleanupOldFiles()
-
-	// Open new file
-	f, err := os.OpenFile(rw.filename, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
-	if err != nil {
-		return err
-	}
-
-	rw.currentFile = f
-	rw.currentSize = 0
 	return nil
+}
+
+// report prints a rotation failure to stderr. Returning it from Write instead
+// would drop the log line that triggered the rotation.
+func (rw *rotatingWriter) report(err error) {
+	fmt.Fprintf(os.Stderr, "log: rotating %s: %v\n", rw.filename, err)
 }
 
 // backupName returns a name no earlier rotation of this writer has used.

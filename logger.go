@@ -181,7 +181,10 @@ func WithStackTrace(level Level) Option {
 	}
 }
 
-// WithRotation configures log rotation.
+// WithRotation configures log rotation. It applies when the writer is a
+// regular file (*os.File); any other writer is used as is. The logger takes
+// ownership of that file: on rotation it is closed, renamed and reopened by
+// path, so the caller must not write to or rely on its own handle afterwards.
 func WithRotation(maxSize, maxBackups, maxAge int, compress bool) Option {
 	return func(c *Config) {
 		c.Rotation = &RotationConfig{

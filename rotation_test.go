@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -99,5 +100,64 @@ func TestRotationRemovesBackupsOlderThanMaxAge(t *testing.T) {
 	}
 	if files, _ := dirSize(t, filepath.Dir(path)); files != 2 {
 		t.Errorf("expected the log and one fresh backup, got %d files", files)
+	}
+}
+
+// captureStderr redirects os.Stderr for the test and returns what was written.
+func captureStderr(t *testing.T) func() string {
+	t.Helper()
+	f, err := os.CreateTemp(t.TempDir(), "stderr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	orig := os.Stderr
+	os.Stderr = f
+	t.Cleanup(func() {
+		os.Stderr = orig
+		f.Close()
+	})
+	return func() string {
+		out, err := os.ReadFile(f.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(out)
+	}
+}
+
+func TestRotationLeavesNonRegularFilesAlone(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	defer w.Close()
+
+	if got := newRotatingWriter(w, &RotationConfig{MaxSize: 1}); got != w {
+		t.Errorf("expected a pipe to be returned unwrapped, got %T", got)
+	}
+}
+
+func TestRotationKeepsLoggingWhenRenameFails(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	path, f := rotatingFile(t, "app.log", 0o644)
+	dir := filepath.Dir(path)
+	stderr := captureStderr(t)
+
+	if err := os.Chmod(dir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(dir, 0o755) })
+
+	w := newRotatingWriter(f, &RotationConfig{MaxSize: 1})
+	writeChunks(t, w, 25)
+
+	if files, size := dirSize(t, dir); files != 1 || size != int64(25*len(chunk)) {
+		t.Errorf("expected all %d bytes in the one log file, got %d bytes in %d files", 25*len(chunk), size, files)
+	}
+	if !strings.Contains(stderr(), "app.log") {
+		t.Errorf("expected the failed rotation to be reported on stderr, got %q", stderr())
 	}
 }
