@@ -2,14 +2,16 @@ package log
 
 import (
 	"compress/gzip"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
+	"strings"
 	"sync"
 	"time"
 )
+
+// backupTimeFormat is the timestamp appended to a rotated file's name.
+const backupTimeFormat = "2006-01-02T15-04-05"
 
 // rotatingWriter implements log rotation based on size, age, and backup count.
 type rotatingWriter struct {
@@ -74,8 +76,7 @@ func (rw *rotatingWriter) rotate() error {
 	}
 
 	// Rename current file with timestamp
-	timestamp := time.Now().Format("2006-01-02T15-04-05")
-	rotatedName := fmt.Sprintf("%s.%s", rw.filename, timestamp)
+	rotatedName := rw.filename + "." + time.Now().Format(backupTimeFormat)
 
 	if err := os.Rename(rw.filename, rotatedName); err != nil && !os.IsNotExist(err) {
 		return err
@@ -128,42 +129,49 @@ func (rw *rotatingWriter) compressFile(filename string) error {
 	return os.Remove(filename)
 }
 
-// cleanupOldFiles removes old log files based on MaxBackups and MaxAge.
-func (rw *rotatingWriter) cleanupOldFiles() {
+// backup is a file this writer rotated.
+type backup struct {
+	path string
+	time time.Time
+}
+
+// backups returns the rotated files, newest first. A file counts only if its
+// name is the log name followed by a rotation timestamp.
+func (rw *rotatingWriter) backups() []backup {
 	dir := filepath.Dir(rw.filename)
-	base := filepath.Base(rw.filename)
+	prefix := filepath.Base(rw.filename) + "."
 
-	files, err := filepath.Glob(filepath.Join(dir, base+".*"))
+	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return
+		return nil
 	}
 
-	// Sort files by modification time
-	sort.Slice(files, func(i, j int) bool {
-		fi, _ := os.Stat(files[i])
-		fj, _ := os.Stat(files[j])
-		return fi.ModTime().After(fj.ModTime())
-	})
-
-	// Remove files exceeding MaxBackups
-	if rw.config.MaxBackups > 0 && len(files) > rw.config.MaxBackups {
-		for _, f := range files[rw.config.MaxBackups:] {
-			os.Remove(f)
+	var found []backup
+	// ReadDir sorts by name and the timestamp sorts chronologically, so walking
+	// backwards yields newest first.
+	for i := len(entries) - 1; i >= 0; i-- {
+		stamp, ok := strings.CutPrefix(entries[i].Name(), prefix)
+		if !ok {
+			continue
 		}
-		files = files[:rw.config.MaxBackups]
+		t, err := time.ParseInLocation(backupTimeFormat, strings.TrimSuffix(stamp, ".gz"), time.Local)
+		if err != nil {
+			continue
+		}
+		found = append(found, backup{path: filepath.Join(dir, entries[i].Name()), time: t})
 	}
+	return found
+}
 
-	// Remove files exceeding MaxAge
-	if rw.config.MaxAge > 0 {
-		cutoff := time.Now().AddDate(0, 0, -rw.config.MaxAge)
-		for _, f := range files {
-			info, err := os.Stat(f)
-			if err != nil {
-				continue
-			}
-			if info.ModTime().Before(cutoff) {
-				os.Remove(f)
-			}
+// cleanupOldFiles removes rotated files exceeding MaxBackups or MaxAge.
+func (rw *rotatingWriter) cleanupOldFiles() {
+	cutoff := time.Now().AddDate(0, 0, -rw.config.MaxAge)
+
+	for i, b := range rw.backups() {
+		tooMany := rw.config.MaxBackups > 0 && i >= rw.config.MaxBackups
+		tooOld := rw.config.MaxAge > 0 && b.time.Before(cutoff)
+		if tooMany || tooOld {
+			os.Remove(b.path)
 		}
 	}
 }
