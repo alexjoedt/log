@@ -48,3 +48,56 @@ func TestRotationKeepsUnrelatedFiles(t *testing.T) {
 		}
 	}
 }
+
+func dirSize(t *testing.T, dir string) (files int, bytes int64) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		info, err := e.Info()
+		if err != nil {
+			t.Fatal(err)
+		}
+		bytes += info.Size()
+	}
+	return len(entries), bytes
+}
+
+func TestRotationKeepsEveryBackupWithinOneSecond(t *testing.T) {
+	path, f := rotatingFile(t, "app.log", 0o644)
+
+	w := newRotatingWriter(f, &RotationConfig{MaxSize: 1})
+	writeChunks(t, w, 45)
+
+	files, size := dirSize(t, filepath.Dir(path))
+	if want := int64(45 * len(chunk)); size != want {
+		t.Errorf("wrote %d bytes, %d on disk in %d files", want, size, files)
+	}
+}
+
+func TestRotationRemovesBackupsOlderThanMaxAge(t *testing.T) {
+	path, f := rotatingFile(t, "app.log", 0o644)
+	old := []string{
+		path + ".2020-01-01T00-00-00",              // name written by earlier versions
+		path + ".2020-01-01T00-00-00.000000001.gz", // current name, compressed
+	}
+	for _, name := range old {
+		if err := os.WriteFile(name, []byte("old"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	w := newRotatingWriter(f, &RotationConfig{MaxSize: 1, MaxAge: 7})
+	writeChunks(t, w, 12)
+
+	for _, name := range old {
+		if _, err := os.Stat(name); !os.IsNotExist(err) {
+			t.Errorf("expected %s to be removed, stat err = %v", filepath.Base(name), err)
+		}
+	}
+	if files, _ := dirSize(t, filepath.Dir(path)); files != 2 {
+		t.Errorf("expected the log and one fresh backup, got %d files", files)
+	}
+}

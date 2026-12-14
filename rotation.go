@@ -11,7 +11,12 @@ import (
 )
 
 // backupTimeFormat is the timestamp appended to a rotated file's name.
-const backupTimeFormat = "2006-01-02T15-04-05"
+// Parsing takes the layout without the fraction: time.Parse then accepts names
+// with or without one, and earlier versions wrote names without.
+const (
+	backupTimeFormat = backupTimeLayout + ".000000000"
+	backupTimeLayout = "2006-01-02T15-04-05"
+)
 
 // rotatingWriter implements log rotation based on size, age, and backup count.
 type rotatingWriter struct {
@@ -21,6 +26,7 @@ type rotatingWriter struct {
 	currentSize int64
 	mu          sync.Mutex
 	filename    string
+	lastRotated time.Time
 }
 
 // newRotatingWriter creates a new rotating writer.
@@ -75,8 +81,8 @@ func (rw *rotatingWriter) rotate() error {
 		rw.currentFile.Close()
 	}
 
-	// Rename current file with timestamp
-	rotatedName := rw.filename + "." + time.Now().Format(backupTimeFormat)
+	// Rename current file
+	rotatedName := rw.backupName()
 
 	if err := os.Rename(rw.filename, rotatedName); err != nil && !os.IsNotExist(err) {
 		return err
@@ -102,6 +108,16 @@ func (rw *rotatingWriter) rotate() error {
 	rw.currentFile = f
 	rw.currentSize = 0
 	return nil
+}
+
+// backupName returns a name no earlier rotation of this writer has used.
+func (rw *rotatingWriter) backupName() string {
+	now := time.Now()
+	if !now.After(rw.lastRotated) {
+		now = rw.lastRotated.Add(time.Nanosecond)
+	}
+	rw.lastRotated = now
+	return rw.filename + "." + now.Format(backupTimeFormat)
 }
 
 // compressFile compresses a log file.
@@ -154,7 +170,7 @@ func (rw *rotatingWriter) backups() []backup {
 		if !ok {
 			continue
 		}
-		t, err := time.ParseInLocation(backupTimeFormat, strings.TrimSuffix(stamp, ".gz"), time.Local)
+		t, err := time.ParseInLocation(backupTimeLayout, strings.TrimSuffix(stamp, ".gz"), time.Local)
 		if err != nil {
 			continue
 		}
