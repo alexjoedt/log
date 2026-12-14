@@ -309,6 +309,46 @@ func TestRotationDoesNotBlockWritesWhileCompressing(t *testing.T) {
 	}
 }
 
+func TestCloseBlocksWritesWhileWaiting(t *testing.T) {
+	_, f := rotatingFile(t, "app.log", 0o644)
+	w := newRotatingWriter(f, &RotationConfig{MaxSize: 1, Compress: true}).(*rotatingWriter)
+
+	w.tidyMu.Lock()
+	writeChunks(t, w, 12)
+
+	closed := make(chan error, 1)
+	go func() { closed <- w.Close() }()
+	time.Sleep(50 * time.Millisecond)
+	written := make(chan error, 1)
+	go func() {
+		_, err := w.Write(chunk)
+		written <- err
+	}()
+
+	select {
+	case err := <-written:
+		w.tidyMu.Unlock()
+		t.Fatalf("Write completed while Close was waiting (err %v)", err)
+	case err := <-closed:
+		w.tidyMu.Unlock()
+		t.Fatalf("Close returned while compression was pending (err %v)", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	w.tidyMu.Unlock()
+	for _, ch := range []chan error{closed, written} {
+		select {
+		case err := <-ch:
+			if err != nil {
+				t.Fatalf("after release: %v", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("still blocked after releasing the housekeeping lock")
+		}
+	}
+	closeWriter(t, w)
+}
+
 func TestRotationReopensWithoutRotatingAfterClose(t *testing.T) {
 	path, f := rotatingFile(t, "app.log", 0o644)
 

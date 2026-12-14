@@ -159,10 +159,12 @@ func (rw *rotatingWriter) tidy(rotatedName string) {
 
 // Close waits for pending compression and cleanup, then closes the log file.
 func (rw *rotatingWriter) Close() error {
-	rw.tidying.Wait()
-
 	rw.mu.Lock()
 	defer rw.mu.Unlock()
+
+	// Holding mu keeps a concurrent Write from starting a rotation, and so a
+	// new tidy, while waiting. tidy never takes mu.
+	rw.tidying.Wait()
 	if rw.currentFile == nil {
 		return nil
 	}
