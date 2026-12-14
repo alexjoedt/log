@@ -45,10 +45,24 @@ func (bw *bufferedWriter) Write(p []byte) (int, error) {
 	defer bw.mu.Unlock()
 
 	n, err := bw.buffer.Write(p)
+	if err != nil {
+		bw.buffer.Reset(bw.writer)
+	}
 	if bw.closed {
-		err = errors.Join(err, bw.buffer.Flush())
+		err = errors.Join(err, bw.flush())
 	}
 	return n, err
+}
+
+// flush flushes the buffer. bw.mu must be held. bufio.Writer keeps the first
+// write error and refuses all later data, so after a failure the buffer is
+// reset: the unwritten bytes are dropped and logging continues.
+func (bw *bufferedWriter) flush() error {
+	err := bw.buffer.Flush()
+	if err != nil {
+		bw.buffer.Reset(bw.writer)
+	}
+	return err
 }
 
 // autoFlush periodically flushes the buffer.
@@ -57,7 +71,7 @@ func (bw *bufferedWriter) autoFlush() {
 		select {
 		case <-bw.ticker.C:
 			bw.mu.Lock()
-			_ = bw.buffer.Flush()
+			_ = bw.flush()
 			bw.mu.Unlock()
 		case <-bw.stopChan:
 			return
@@ -69,7 +83,7 @@ func (bw *bufferedWriter) autoFlush() {
 func (bw *bufferedWriter) Flush() error {
 	bw.mu.Lock()
 	defer bw.mu.Unlock()
-	return bw.buffer.Flush()
+	return bw.flush()
 }
 
 // Close stops the flush goroutine and flushes the buffer. Later writes are

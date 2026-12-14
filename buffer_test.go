@@ -31,6 +31,21 @@ func (b *syncBuffer) String() string {
 	return b.buf.String()
 }
 
+var errWrite = errors.New("write failed")
+
+type flakyWriter struct {
+	fail int
+	buf  bytes.Buffer
+}
+
+func (w *flakyWriter) Write(p []byte) (int, error) {
+	if w.fail > 0 {
+		w.fail--
+		return 0, errWrite
+	}
+	return w.buf.Write(p)
+}
+
 func bufferedLogger(format Format, opts ...Option) (*Logger, *bytes.Buffer) {
 	buf := &bytes.Buffer{}
 	opts = append([]Option{WithFormat(format), WithWriter(buf), WithBuffer(8192, 0)}, opts...)
@@ -114,6 +129,48 @@ func TestFlush(t *testing.T) {
 	unbuffered := New(WithWriter(&bytes.Buffer{}))
 	if err := unbuffered.Flush(); err != nil {
 		t.Errorf("Flush without buffer = %v, want nil", err)
+	}
+}
+
+func TestBufferSurvivesFailedFlush(t *testing.T) {
+	w := &flakyWriter{fail: 1}
+	logger := New(WithFormat(FormatCLI), WithWriter(w), WithBuffer(8192, 0))
+
+	logger.Error("first")
+	logger.Error("second")
+
+	if got := w.buf.String(); !strings.Contains(got, "second") || strings.Contains(got, "first") {
+		t.Errorf("writer holds %q, want only the second record", got)
+	}
+}
+
+func TestFlushReturnsUnderlyingError(t *testing.T) {
+	w := &flakyWriter{fail: 1}
+	logger := New(WithFormat(FormatCLI), WithWriter(w), WithBuffer(8192, 0))
+
+	logger.Info("first")
+	if err := logger.Flush(); !errors.Is(err, errWrite) {
+		t.Fatalf("Flush = %v, want %v", err, errWrite)
+	}
+	logger.Info("second")
+	if err := logger.Flush(); err != nil {
+		t.Fatalf("Flush after recovery = %v, want nil", err)
+	}
+	if !strings.Contains(w.buf.String(), "second") {
+		t.Errorf("writer holds %q, want the second record", w.buf.String())
+	}
+}
+
+func TestBufferSurvivesFailedOversizedWrite(t *testing.T) {
+	w := &flakyWriter{fail: 1}
+	logger := New(WithFormat(FormatCLI), WithWriter(w), WithBuffer(16, 0))
+
+	logger.Info("a record that is larger than the buffer")
+	logger.Info("another record that is larger than the buffer")
+	logger.Flush()
+
+	if !strings.Contains(w.buf.String(), "another record") {
+		t.Errorf("writer holds %q, want the later record", w.buf.String())
 	}
 }
 
@@ -242,6 +299,13 @@ func TestCloseWritesBufferedOutputToRotatedFile(t *testing.T) {
 	}
 	if !strings.Contains(string(data), "pending") {
 		t.Errorf("file holds %q, want the buffered line", data)
+	}
+
+	rw := logger.out.rotation
+	rw.mu.Lock()
+	defer rw.mu.Unlock()
+	if rw.currentFile != nil {
+		t.Error("rotation file still open after Close")
 	}
 }
 
