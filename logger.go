@@ -2,6 +2,7 @@ package log
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"os"
@@ -28,6 +29,7 @@ type Logger struct {
 	fields []any
 	hooks  []Hook
 	config *Config
+	out    *output
 	mu     sync.RWMutex
 }
 
@@ -207,7 +209,8 @@ func WithSampling(first, thereafter int) Option {
 	}
 }
 
-// WithBuffer configures buffered writing.
+// WithBuffer configures buffered writing. Output is flushed on the interval,
+// after every record at ERROR or above, and by Logger.Flush.
 func WithBuffer(size int, flushInterval time.Duration) Option {
 	return func(c *Config) {
 		c.Buffer = &BufferConfig{
@@ -224,10 +227,25 @@ func WithHook(hook Hook) Option {
 	}
 }
 
+// output holds the writer wrappers buildHandler created, so they can be flushed.
+type output struct {
+	buffer *bufferedWriter // nil without WithBuffer
+}
+
+// Flush writes any buffered output.
+func (o *output) Flush() error {
+	if o.buffer == nil {
+		return nil
+	}
+	return o.buffer.Flush()
+}
+
 // buildHandler constructs a fully-configured slog.Handler from Config.
 // It applies writer wrappers (rotation, sampling, buffering), creates the
 // appropriate handler based on Format, and applies hook wrappers if configured.
-func buildHandler(config *Config) slog.Handler {
+func buildHandler(config *Config) *hookHandler {
+	out := &output{}
+
 	// Determine the writer
 	var writer io.Writer
 	if len(config.Writers) > 1 {
@@ -250,7 +268,8 @@ func buildHandler(config *Config) slog.Handler {
 
 	// Apply buffering if configured
 	if config.Buffer != nil {
-		writer = newBufferedWriter(writer, config.Buffer)
+		out.buffer = newBufferedWriter(writer, config.Buffer)
+		writer = out.buffer
 	}
 
 	// Create the appropriate handler
@@ -283,7 +302,7 @@ func buildHandler(config *Config) slog.Handler {
 	}
 
 	// Always wrap: global hooks may be registered after this handler is built.
-	return &hookHandler{handler: handler, hooks: config.Hooks}
+	return &hookHandler{handler: handler, hooks: config.Hooks, out: out}
 }
 
 // New creates a new Logger with the given options.
@@ -306,7 +325,7 @@ func New(opts ...Option) *Logger {
 	}
 
 	// Build the handler
-	handler := buildHandler(config)
+	hook := buildHandler(config)
 
 	// Determine the writer for Logger struct
 	var writer io.Writer
@@ -319,7 +338,7 @@ func New(opts ...Option) *Logger {
 	}
 
 	// Create the slog logger
-	slogLogger := slog.New(handler)
+	slogLogger := slog.New(hook)
 
 	// Add default fields if any
 	if len(config.DefaultFields) > 0 {
@@ -334,6 +353,7 @@ func New(opts ...Option) *Logger {
 		fields: config.DefaultFields,
 		hooks:  config.Hooks,
 		config: config,
+		out:    hook.out,
 	}
 }
 
@@ -383,7 +403,7 @@ func NewHandler(opts ...Option) slog.Handler {
 	}
 
 	// Build the handler
-	handler := buildHandler(config)
+	var handler slog.Handler = buildHandler(config)
 
 	// Apply default fields to handler if configured
 	if len(config.DefaultFields) > 0 {
@@ -432,7 +452,13 @@ func (l *Logger) WithFields(args ...any) *Logger {
 		fields: newFields,
 		hooks:  l.hooks,
 		config: l.config,
+		out:    l.out,
 	}
+}
+
+// Flush writes any buffered output. It returns nil when the logger has no buffer.
+func (l *Logger) Flush() error {
+	return l.out.Flush()
 }
 
 // IsLevelEnabled returns true if the given level is enabled.
@@ -470,6 +496,7 @@ func (l *Logger) log(ctx context.Context, level Level, msg string, args ...any) 
 		if l.config.EnableStackTrace >= FATAL {
 			// TODO: Add stack trace
 		}
+		_ = l.Flush()
 		getExitHandler()(1)
 	}
 }
@@ -579,6 +606,7 @@ func (mw *multiWriter) Write(p []byte) (n int, err error) {
 type hookHandler struct {
 	handler slog.Handler
 	hooks   []Hook
+	out     *output
 
 	// State from WithAttrs and WithGroup, so entries carry the logger's fields.
 	fields []any
@@ -593,7 +621,7 @@ func (h *hookHandler) Enabled(ctx context.Context, level slog.Level) bool {
 func (h *hookHandler) Handle(ctx context.Context, r slog.Record) error {
 	global := getGlobalHooks()
 	if len(global)+len(h.hooks) == 0 {
-		return h.handler.Handle(ctx, r)
+		return h.handleAndFlush(ctx, r)
 	}
 
 	entry := &Entry{
@@ -616,7 +644,17 @@ func (h *hookHandler) Handle(ctx context.Context, r slog.Record) error {
 		}
 	}
 
-	return h.handler.Handle(ctx, r)
+	return h.handleAndFlush(ctx, r)
+}
+
+// handleAndFlush passes r to the wrapped handler and flushes the buffer when
+// r is at ERROR or above.
+func (h *hookHandler) handleAndFlush(ctx context.Context, r slog.Record) error {
+	err := h.handler.Handle(ctx, r)
+	if r.Level >= slog.LevelError {
+		err = errors.Join(err, h.out.Flush())
+	}
+	return err
 }
 
 // addField appends a to the entry, qualifying its key with the open groups.

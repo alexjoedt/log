@@ -9,23 +9,21 @@ import (
 
 // bufferedWriter implements buffered writing with auto-flush.
 type bufferedWriter struct {
-	writer       io.Writer
-	config       *BufferConfig
-	buffer       *bufio.Writer
-	ticker       *time.Ticker
-	mu           sync.Mutex
-	stopChan     chan struct{}
-	flushOnError bool
+	writer   io.Writer
+	config   *BufferConfig
+	buffer   *bufio.Writer
+	ticker   *time.Ticker
+	mu       sync.Mutex
+	stopChan chan struct{}
 }
 
 // newBufferedWriter creates a new buffered writer.
-func newBufferedWriter(w io.Writer, config *BufferConfig) io.Writer {
+func newBufferedWriter(w io.Writer, config *BufferConfig) *bufferedWriter {
 	bw := &bufferedWriter{
-		writer:       w,
-		config:       config,
-		buffer:       bufio.NewWriterSize(w, config.Size),
-		stopChan:     make(chan struct{}),
-		flushOnError: true,
+		writer:   w,
+		config:   config,
+		buffer:   bufio.NewWriterSize(w, config.Size),
+		stopChan: make(chan struct{}),
 	}
 
 	// Start auto-flush ticker if interval is set
@@ -38,19 +36,11 @@ func newBufferedWriter(w io.Writer, config *BufferConfig) io.Writer {
 }
 
 // Write writes data to the buffer.
-func (bw *bufferedWriter) Write(p []byte) (n int, err error) {
+func (bw *bufferedWriter) Write(p []byte) (int, error) {
 	bw.mu.Lock()
 	defer bw.mu.Unlock()
 
-	n, err = bw.buffer.Write(p)
-
-	// Auto-flush on error or fatal logs
-	// This is a simple heuristic - in production you'd want better detection
-	if bw.flushOnError && (err != nil || containsErrorKeyword(p)) {
-		_ = bw.buffer.Flush()
-	}
-
-	return n, err
+	return bw.buffer.Write(p)
 }
 
 // autoFlush periodically flushes the buffer.
@@ -84,46 +74,4 @@ func (bw *bufferedWriter) Close() error {
 	bw.mu.Lock()
 	defer bw.mu.Unlock()
 	return bw.buffer.Flush()
-}
-
-// containsErrorKeyword checks if the log message contains error keywords.
-func containsErrorKeyword(p []byte) bool {
-	// Simple check for ERROR or FATAL in the message
-	keywords := [][]byte{
-		[]byte("ERROR"),
-		[]byte("FATAL"),
-		[]byte("[ERROR]"),
-		[]byte("[FATAL]"),
-	}
-
-	for _, keyword := range keywords {
-		if contains(p, keyword) {
-			return true
-		}
-	}
-	return false
-}
-
-// contains checks if a byte slice contains a substring.
-func contains(haystack, needle []byte) bool {
-	if len(needle) == 0 {
-		return true
-	}
-	if len(haystack) < len(needle) {
-		return false
-	}
-
-	for i := 0; i <= len(haystack)-len(needle); i++ {
-		found := true
-		for j := 0; j < len(needle); j++ {
-			if haystack[i+j] != needle[j] {
-				found = false
-				break
-			}
-		}
-		if found {
-			return true
-		}
-	}
-	return false
 }
