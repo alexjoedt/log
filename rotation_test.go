@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -306,5 +307,75 @@ func TestRotationDoesNotBlockWritesWhileCompressing(t *testing.T) {
 
 	if matches, _ := filepath.Glob(path + ".*.gz"); len(matches) != 1 {
 		t.Errorf("expected the backup to be compressed once Close returns, got %v", matches)
+	}
+}
+
+func TestCloseBlocksWritesWhileWaiting(t *testing.T) {
+	_, f := rotatingFile(t, "app.log", 0o644)
+	w := newRotatingWriter(f, &RotationConfig{MaxSize: 1, Compress: true}).(*rotatingWriter)
+
+	w.tidyMu.Lock()
+	writeChunks(t, w, 12)
+
+	closed := make(chan error, 1)
+	go func() { closed <- w.Close() }()
+	for w.mu.TryLock() {
+		w.mu.Unlock()
+		runtime.Gosched()
+	}
+	written := make(chan error, 1)
+	go func() {
+		_, err := w.Write(chunk)
+		written <- err
+	}()
+
+	select {
+	case err := <-written:
+		w.tidyMu.Unlock()
+		t.Fatalf("Write completed while Close was waiting (err %v)", err)
+	case err := <-closed:
+		w.tidyMu.Unlock()
+		t.Fatalf("Close returned while compression was pending (err %v)", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	w.tidyMu.Unlock()
+	for _, ch := range []chan error{closed, written} {
+		select {
+		case err := <-ch:
+			if err != nil {
+				t.Fatalf("after release: %v", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("still blocked after releasing the housekeeping lock")
+		}
+	}
+	closeWriter(t, w)
+}
+
+func TestRotationReopensWithoutRotatingAfterClose(t *testing.T) {
+	path, f := rotatingFile(t, "app.log", 0o644)
+
+	logger := New(WithWriter(f), WithRotation(1, 5, 0, false), WithFormat(FormatCLI))
+	logger.Info("first")
+	if err := logger.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	logger.Info("second")
+	if err := logger.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	if files, _ := dirSize(t, filepath.Dir(path)); files != 1 {
+		t.Errorf("expected one file, got %d", files)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"first", "second"} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("file lacks %q, holds %q", want, data)
+		}
 	}
 }

@@ -63,8 +63,13 @@ func (rw *rotatingWriter) Write(p []byte) (n int, err error) {
 	rw.mu.Lock()
 	defer rw.mu.Unlock()
 
-	// currentFile is nil after a rotation that could not reopen the log.
-	if rw.currentFile == nil || rw.shouldRotate(len(p)) {
+	// currentFile is nil after Close or a rotation that could not reopen the log.
+	if rw.currentFile == nil {
+		if err := rw.reopen(); err != nil {
+			return 0, err
+		}
+	}
+	if rw.shouldRotate(len(p)) {
 		if err := rw.rotate(); err != nil {
 			return 0, err
 		}
@@ -101,11 +106,9 @@ func (rw *rotatingWriter) rotate() error {
 	rotatedName := rw.backupName()
 	renameErr := os.Rename(rw.filename, rotatedName)
 
-	f, err := os.OpenFile(rw.filename, os.O_CREATE|os.O_WRONLY|os.O_APPEND, rw.perm)
-	if err != nil {
-		return fmt.Errorf("reopening log file: %w", err)
+	if err := rw.reopen(); err != nil {
+		return err
 	}
-	rw.currentFile = f
 	// Reset even when the rename failed: logging continues in the old file and
 	// rotation is retried after another MaxSize bytes instead of on every write.
 	rw.currentSize = 0
@@ -121,6 +124,22 @@ func (rw *rotatingWriter) rotate() error {
 	// ponytail: one goroutine per rotation, queued on tidyMu; use a single
 	// worker if rotations ever outpace compression.
 	rw.tidying.Go(func() { rw.tidy(rotatedName) })
+	return nil
+}
+
+// reopen opens the log by path, appending, without rotating it.
+func (rw *rotatingWriter) reopen() error {
+	f, err := os.OpenFile(rw.filename, os.O_CREATE|os.O_WRONLY|os.O_APPEND, rw.perm)
+	if err != nil {
+		return fmt.Errorf("reopening log file: %w", err)
+	}
+	info, err := f.Stat()
+	if err != nil {
+		err = errors.Join(err, f.Close())
+		return fmt.Errorf("reopening log file: %w", err)
+	}
+	rw.currentFile = f
+	rw.currentSize = info.Size()
 	return nil
 }
 
@@ -140,10 +159,12 @@ func (rw *rotatingWriter) tidy(rotatedName string) {
 
 // Close waits for pending compression and cleanup, then closes the log file.
 func (rw *rotatingWriter) Close() error {
-	rw.tidying.Wait()
-
 	rw.mu.Lock()
 	defer rw.mu.Unlock()
+
+	// Holding mu keeps a concurrent Write from starting a rotation, and so a
+	// new tidy, while waiting. tidy never takes mu.
+	rw.tidying.Wait()
 	if rw.currentFile == nil {
 		return nil
 	}

@@ -2,6 +2,7 @@ package log
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"os"
@@ -28,6 +29,7 @@ type Logger struct {
 	fields []any
 	hooks  []Hook
 	config *Config
+	out    *output
 	mu     sync.RWMutex
 }
 
@@ -207,7 +209,9 @@ func WithSampling(first, thereafter int) Option {
 	}
 }
 
-// WithBuffer configures buffered writing.
+// WithBuffer configures buffered writing. Output is flushed on the interval,
+// after every record at ERROR or above, and by Logger.Flush. Call
+// Logger.Close before the program exits.
 func WithBuffer(size int, flushInterval time.Duration) Option {
 	return func(c *Config) {
 		c.Buffer = &BufferConfig{
@@ -224,10 +228,41 @@ func WithHook(hook Hook) Option {
 	}
 }
 
+// output holds the writer wrappers buildHandler created, so they can be
+// flushed and closed. Writers the caller supplied are never closed, except a
+// file WithRotation took ownership of.
+type output struct {
+	buffer   *bufferedWriter // nil without WithBuffer
+	rotation *rotatingWriter // nil without WithRotation on a regular file
+}
+
+// Close flushes and stops the buffer, then closes the rotating writer, so
+// buffered bytes reach the file before it is closed.
+func (o *output) Close() error {
+	var err error
+	if o.buffer != nil {
+		err = o.buffer.Close()
+	}
+	if o.rotation != nil {
+		err = errors.Join(err, o.rotation.Close())
+	}
+	return err
+}
+
+// Flush writes any buffered output.
+func (o *output) Flush() error {
+	if o.buffer == nil {
+		return nil
+	}
+	return o.buffer.Flush()
+}
+
 // buildHandler constructs a fully-configured slog.Handler from Config.
 // It applies writer wrappers (rotation, sampling, buffering), creates the
 // appropriate handler based on Format, and applies hook wrappers if configured.
-func buildHandler(config *Config) slog.Handler {
+func buildHandler(config *Config) *hookHandler {
+	out := &output{}
+
 	// Determine the writer
 	var writer io.Writer
 	if len(config.Writers) > 1 {
@@ -241,6 +276,7 @@ func buildHandler(config *Config) slog.Handler {
 	// Apply rotation if configured
 	if config.Rotation != nil {
 		writer = newRotatingWriter(writer, config.Rotation)
+		out.rotation, _ = writer.(*rotatingWriter)
 	}
 
 	// Apply sampling if configured
@@ -250,7 +286,8 @@ func buildHandler(config *Config) slog.Handler {
 
 	// Apply buffering if configured
 	if config.Buffer != nil {
-		writer = newBufferedWriter(writer, config.Buffer)
+		out.buffer = newBufferedWriter(writer, config.Buffer)
+		writer = out.buffer
 	}
 
 	// Create the appropriate handler
@@ -283,7 +320,7 @@ func buildHandler(config *Config) slog.Handler {
 	}
 
 	// Always wrap: global hooks may be registered after this handler is built.
-	return &hookHandler{handler: handler, hooks: config.Hooks}
+	return &hookHandler{handler: handler, hooks: config.Hooks, out: out}
 }
 
 // New creates a new Logger with the given options.
@@ -306,7 +343,7 @@ func New(opts ...Option) *Logger {
 	}
 
 	// Build the handler
-	handler := buildHandler(config)
+	hook := buildHandler(config)
 
 	// Determine the writer for Logger struct
 	var writer io.Writer
@@ -319,7 +356,7 @@ func New(opts ...Option) *Logger {
 	}
 
 	// Create the slog logger
-	slogLogger := slog.New(handler)
+	slogLogger := slog.New(hook)
 
 	// Add default fields if any
 	if len(config.DefaultFields) > 0 {
@@ -334,6 +371,7 @@ func New(opts ...Option) *Logger {
 		fields: config.DefaultFields,
 		hooks:  config.Hooks,
 		config: config,
+		out:    hook.out,
 	}
 }
 
@@ -342,11 +380,11 @@ func NewSlogHandler(opts ...Option) slog.Handler {
 	return NewHandler(opts...)
 }
 
-// NewSlogHandler creates a fully-configured slog.Handler with the given options.
+// NewHandler creates a fully-configured slog.Handler with the given options.
 // This allows using the package's enhanced features (rotation, sampling, console
 // formatting, hooks) while maintaining a pure slog-based workflow.
 //
-// All options that work with New() also work with NewSlogHandler(), including:
+// All options that work with New() also work with NewHandler(), including:
 //   - WithLevel, WithFormat, WithWriter
 //   - WithRotation, WithSampling, WithBuffer
 //   - WithHook, WithCaller, WithoutTimestamp
@@ -354,7 +392,7 @@ func NewSlogHandler(opts ...Option) slog.Handler {
 //
 // Example usage:
 //
-//	handler := log.NewSlogHandler(
+//	handler := log.NewHandler(
 //	    log.WithLevel(log.DEBUG),
 //	    log.WithFormat(log.FormatJSON),
 //	    log.WithDefaultFields("service", "api", "version", "1.0"),
@@ -362,8 +400,8 @@ func NewSlogHandler(opts ...Option) slog.Handler {
 //	logger := slog.New(handler)
 //	logger.Info("using slog with enhanced handler")
 //
-// Note: When using buffered or rotating writers, the caller is responsible for
-// managing writer lifecycle (flushing/closing) if needed.
+// When WithBuffer or WithRotation is configured, the returned handler implements
+// io.Closer and has a Flush() error method; call Close before the program exits.
 func NewHandler(opts ...Option) slog.Handler {
 	// Create default config
 	config := &Config{
@@ -383,7 +421,7 @@ func NewHandler(opts ...Option) slog.Handler {
 	}
 
 	// Build the handler
-	handler := buildHandler(config)
+	var handler slog.Handler = buildHandler(config)
 
 	// Apply default fields to handler if configured
 	if len(config.DefaultFields) > 0 {
@@ -432,7 +470,21 @@ func (l *Logger) WithFields(args ...any) *Logger {
 		fields: newFields,
 		hooks:  l.hooks,
 		config: l.config,
+		out:    l.out,
 	}
+}
+
+// Flush writes any buffered output. It returns nil when the logger has no buffer.
+func (l *Logger) Flush() error {
+	return l.out.Flush()
+}
+
+// Close flushes buffered output and waits for background compression of rotated
+// files. Call it before the program exits when WithBuffer or WithRotation is
+// used. It is safe to call more than once, and the logger remains usable:
+// buffered output is then written through and a rotating log is reopened.
+func (l *Logger) Close() error {
+	return l.out.Close()
 }
 
 // IsLevelEnabled returns true if the given level is enabled.
@@ -470,6 +522,7 @@ func (l *Logger) log(ctx context.Context, level Level, msg string, args ...any) 
 		if l.config.EnableStackTrace >= FATAL {
 			// TODO: Add stack trace
 		}
+		_ = l.Flush()
 		getExitHandler()(1)
 	}
 }
@@ -579,11 +632,23 @@ func (mw *multiWriter) Write(p []byte) (n int, err error) {
 type hookHandler struct {
 	handler slog.Handler
 	hooks   []Hook
+	out     *output
 
 	// State from WithAttrs and WithGroup, so entries carry the logger's fields.
 	fields []any
 	err    error
 	prefix string
+}
+
+// Flush writes any buffered output.
+func (h *hookHandler) Flush() error {
+	return h.out.Flush()
+}
+
+// Close flushes buffered output and waits for background compression of rotated
+// files. It is safe to call more than once.
+func (h *hookHandler) Close() error {
+	return h.out.Close()
 }
 
 func (h *hookHandler) Enabled(ctx context.Context, level slog.Level) bool {
@@ -593,7 +658,7 @@ func (h *hookHandler) Enabled(ctx context.Context, level slog.Level) bool {
 func (h *hookHandler) Handle(ctx context.Context, r slog.Record) error {
 	global := getGlobalHooks()
 	if len(global)+len(h.hooks) == 0 {
-		return h.handler.Handle(ctx, r)
+		return h.handleAndFlush(ctx, r)
 	}
 
 	entry := &Entry{
@@ -616,7 +681,17 @@ func (h *hookHandler) Handle(ctx context.Context, r slog.Record) error {
 		}
 	}
 
-	return h.handler.Handle(ctx, r)
+	return h.handleAndFlush(ctx, r)
+}
+
+// handleAndFlush passes r to the wrapped handler and flushes the buffer when
+// r is at ERROR or above.
+func (h *hookHandler) handleAndFlush(ctx context.Context, r slog.Record) error {
+	err := h.handler.Handle(ctx, r)
+	if r.Level >= slog.LevelError {
+		err = errors.Join(err, h.out.Flush())
+	}
+	return err
 }
 
 // addField appends a to the entry, qualifying its key with the open groups.
