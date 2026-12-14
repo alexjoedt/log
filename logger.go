@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"runtime"
+	"slices"
 	"sync"
 	"time"
 )
@@ -578,6 +579,11 @@ func (mw *multiWriter) Write(p []byte) (n int, err error) {
 type hookHandler struct {
 	handler slog.Handler
 	hooks   []Hook
+
+	// State from WithAttrs and WithGroup, so entries carry the logger's fields.
+	fields []any
+	err    error
+	prefix string
 }
 
 func (h *hookHandler) Enabled(ctx context.Context, level slog.Level) bool {
@@ -590,26 +596,18 @@ func (h *hookHandler) Handle(ctx context.Context, r slog.Record) error {
 		return h.handler.Handle(ctx, r)
 	}
 
-	// Create entry for hooks
 	entry := &Entry{
 		Level:   Level(r.Level),
 		Message: r.Message,
 		Time:    r.Time,
-		Fields:  []any{},
+		Fields:  append([]any{}, h.fields...),
+		Error:   h.err,
 	}
-
-	// Extract fields
 	r.Attrs(func(a slog.Attr) bool {
-		entry.Fields = append(entry.Fields, a.Key, a.Value.Any())
-		if a.Key == "error" {
-			if err, ok := a.Value.Any().(error); ok {
-				entry.Error = err
-			}
-		}
+		h.addField(entry, a)
 		return true
 	})
 
-	// Call hooks
 	for _, hooks := range [][]Hook{global, h.hooks} {
 		for _, hook := range hooks {
 			if err := hook(entry); err != nil {
@@ -621,16 +619,35 @@ func (h *hookHandler) Handle(ctx context.Context, r slog.Record) error {
 	return h.handler.Handle(ctx, r)
 }
 
-func (h *hookHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
-	return &hookHandler{
-		handler: h.handler.WithAttrs(attrs),
-		hooks:   h.hooks,
+// addField appends a to the entry, qualifying its key with the open groups.
+func (h *hookHandler) addField(entry *Entry, a slog.Attr) {
+	entry.Fields = append(entry.Fields, h.prefix+a.Key, a.Value.Any())
+	if a.Key == "error" {
+		if err, ok := a.Value.Any().(error); ok {
+			entry.Error = err
+		}
 	}
 }
 
-func (h *hookHandler) WithGroup(name string) slog.Handler {
-	return &hookHandler{
-		handler: h.handler.WithGroup(name),
-		hooks:   h.hooks,
+func (h *hookHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	entry := &Entry{Fields: slices.Clip(h.fields), Error: h.err}
+	for _, a := range attrs {
+		h.addField(entry, a)
 	}
+
+	next := *h
+	next.handler = h.handler.WithAttrs(attrs)
+	next.fields, next.err = entry.Fields, entry.Error
+	return &next
+}
+
+func (h *hookHandler) WithGroup(name string) slog.Handler {
+	if name == "" {
+		return h
+	}
+
+	next := *h
+	next.handler = h.handler.WithGroup(name)
+	next.prefix = h.prefix + name + "."
+	return &next
 }
