@@ -127,3 +127,31 @@ func TestSamplingConcurrent(t *testing.T) {
 		t.Fatalf("got %d lines, want 109", got)
 	}
 }
+
+func TestSamplingCounterSharedByDerivedLoggers(t *testing.T) {
+	tests := []struct {
+		name string
+		run  func(buf *bytes.Buffer)
+	}{
+		{"logger WithFields", func(buf *bytes.Buffer) {
+			logger := New(WithFormat(FormatCLI), WithWriter(buf), WithSampling(1, 0))
+			logger.Info("base")
+			logger.WithFields("k", "v").Info("derived")
+		}},
+		{"slog With and WithGroup", func(buf *bytes.Buffer) {
+			logger := slog.New(NewHandler(WithWriter(buf), WithFormat(FormatJSON), WithSampling(1, 0)))
+			logger.Info("base")
+			logger.With("k", "v").WithGroup("g").Info("derived")
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			buf := &bytes.Buffer{}
+			tt.run(buf)
+			got := samplingLines(buf)
+			if len(got) != 1 || !strings.Contains(got[0], "base") {
+				t.Fatalf("lines = %q, want only the base line", got)
+			}
+		})
+	}
+}
