@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // chunk is one 100KB write; MaxSize is in MB, so 11 chunks cross a 1MB limit.
@@ -24,12 +25,20 @@ func rotatingFile(t *testing.T, name string, perm os.FileMode) (string, *os.File
 	return path, f
 }
 
-func writeChunks(t *testing.T, w interface{ Write([]byte) (int, error) }, n int) {
+func writeChunks(t *testing.T, w io.Writer, n int) {
 	t.Helper()
 	for range n {
 		if _, err := w.Write(chunk); err != nil {
 			t.Fatalf("write: %v", err)
 		}
+	}
+}
+
+// closeWriter waits for background compression and cleanup to finish.
+func closeWriter(t *testing.T, w io.Writer) {
+	t.Helper()
+	if err := w.(io.Closer).Close(); err != nil {
+		t.Fatalf("close: %v", err)
 	}
 }
 
@@ -44,6 +53,7 @@ func TestRotationKeepsUnrelatedFiles(t *testing.T) {
 
 	w := newRotatingWriter(f, &RotationConfig{MaxSize: 1, MaxBackups: 1})
 	writeChunks(t, w, 25)
+	closeWriter(t, w)
 
 	for _, name := range unrelated {
 		if _, err := os.Stat(filepath.Join(filepath.Dir(path), name)); err != nil {
@@ -73,6 +83,7 @@ func TestRotationKeepsEveryBackupWithinOneSecond(t *testing.T) {
 
 	w := newRotatingWriter(f, &RotationConfig{MaxSize: 1})
 	writeChunks(t, w, 45)
+	closeWriter(t, w)
 
 	files, size := dirSize(t, filepath.Dir(path))
 	if want := int64(45 * len(chunk)); size != want {
@@ -94,6 +105,7 @@ func TestRotationRemovesBackupsOlderThanMaxAge(t *testing.T) {
 
 	w := newRotatingWriter(f, &RotationConfig{MaxSize: 1, MaxAge: 7})
 	writeChunks(t, w, 12)
+	closeWriter(t, w)
 
 	for _, name := range old {
 		if _, err := os.Stat(name); !os.IsNotExist(err) {
@@ -155,6 +167,7 @@ func TestRotationKeepsLoggingWhenRenameFails(t *testing.T) {
 
 	w := newRotatingWriter(f, &RotationConfig{MaxSize: 1})
 	writeChunks(t, w, 25)
+	closeWriter(t, w)
 
 	if files, size := dirSize(t, dir); files != 1 || size != int64(25*len(chunk)) {
 		t.Errorf("expected all %d bytes in the one log file, got %d bytes in %d files", 25*len(chunk), size, files)
@@ -172,6 +185,7 @@ func TestRotationCountsBytesAlreadyInTheFile(t *testing.T) {
 
 	w := newRotatingWriter(f, &RotationConfig{MaxSize: 1})
 	writeChunks(t, w, 1)
+	closeWriter(t, w)
 
 	info, err := os.Stat(path)
 	if err != nil {
@@ -187,6 +201,7 @@ func TestRotationKeepsFilePermissions(t *testing.T) {
 
 	w := newRotatingWriter(f, &RotationConfig{MaxSize: 1, Compress: true})
 	writeChunks(t, w, 12)
+	closeWriter(t, w)
 
 	entries, err := os.ReadDir(filepath.Dir(path))
 	if err != nil {
@@ -211,6 +226,7 @@ func TestRotationCompressesBackups(t *testing.T) {
 
 	w := newRotatingWriter(f, &RotationConfig{MaxSize: 1, Compress: true})
 	writeChunks(t, w, 12)
+	closeWriter(t, w)
 
 	matches, err := filepath.Glob(path + ".*")
 	if err != nil {
@@ -247,6 +263,7 @@ func TestRotationReportsFailedCompression(t *testing.T) {
 
 	w := newRotatingWriter(f, &RotationConfig{MaxSize: 1, Compress: true})
 	writeChunks(t, w, 12)
+	closeWriter(t, w)
 
 	if !strings.Contains(stderr(), "permission denied") {
 		t.Errorf("expected the failed compression to be reported on stderr, got %q", stderr())
@@ -257,5 +274,37 @@ func TestRotationReportsFailedCompression(t *testing.T) {
 	}
 	if info, err := os.Stat(matches[0]); err != nil || info.Size() != int64(10*len(chunk)) {
 		t.Errorf("backup is incomplete: %v, %v", info, err)
+	}
+}
+
+func TestRotationDoesNotBlockWritesWhileCompressing(t *testing.T) {
+	path, f := rotatingFile(t, "app.log", 0o644)
+	w := newRotatingWriter(f, &RotationConfig{MaxSize: 1, Compress: true}).(*rotatingWriter)
+
+	// Holding the housekeeping lock stands in for a compression still running.
+	w.tidyMu.Lock()
+	done := make(chan error, 1)
+	go func() {
+		for range 12 {
+			if _, err := w.Write(chunk); err != nil {
+				done <- err
+				return
+			}
+		}
+		done <- nil
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("write: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("writes are blocked behind compression")
+	}
+	w.tidyMu.Unlock()
+	closeWriter(t, w)
+
+	if matches, _ := filepath.Glob(path + ".*.gz"); len(matches) != 1 {
+		t.Errorf("expected the backup to be compressed once Close returns, got %v", matches)
 	}
 }

@@ -30,6 +30,10 @@ type rotatingWriter struct {
 	filename    string
 	perm        os.FileMode // of the original file, reused for every file created
 	lastRotated time.Time
+
+	// Compression and cleanup run in the background, one rotation at a time.
+	tidying sync.WaitGroup
+	tidyMu  sync.Mutex
 }
 
 // newRotatingWriter wraps w in a rotating writer. Only regular files can be
@@ -114,14 +118,38 @@ func (rw *rotatingWriter) rotate() error {
 		return nil
 	}
 
+	// ponytail: one goroutine per rotation, queued on tidyMu; use a single
+	// worker if rotations ever outpace compression.
+	rw.tidying.Go(func() { rw.tidy(rotatedName) })
+	return nil
+}
+
+// tidy compresses a fresh backup and removes surplus ones. It runs outside the
+// write lock so that compressing a large backup does not stall logging.
+func (rw *rotatingWriter) tidy(rotatedName string) {
+	rw.tidyMu.Lock()
+	defer rw.tidyMu.Unlock()
+
 	if rw.config.Compress {
 		if err := rw.compressFile(rotatedName); err != nil {
 			rw.report(err)
 		}
 	}
-
 	rw.cleanupOldFiles()
-	return nil
+}
+
+// Close waits for pending compression and cleanup, then closes the log file.
+func (rw *rotatingWriter) Close() error {
+	rw.tidying.Wait()
+
+	rw.mu.Lock()
+	defer rw.mu.Unlock()
+	if rw.currentFile == nil {
+		return nil
+	}
+	err := rw.currentFile.Close()
+	rw.currentFile = nil
+	return err
 }
 
 // report prints a rotation failure to stderr. Returning it from Write instead
