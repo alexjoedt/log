@@ -2,6 +2,7 @@ package log
 
 import (
 	"bufio"
+	"errors"
 	"io"
 	"sync"
 	"time"
@@ -15,6 +16,9 @@ type bufferedWriter struct {
 	ticker   *time.Ticker
 	mu       sync.Mutex
 	stopChan chan struct{}
+	closed   bool
+	done     sync.WaitGroup
+	once     sync.Once
 }
 
 // newBufferedWriter creates a new buffered writer.
@@ -29,7 +33,7 @@ func newBufferedWriter(w io.Writer, config *BufferConfig) *bufferedWriter {
 	// Start auto-flush ticker if interval is set
 	if config.FlushInterval > 0 {
 		bw.ticker = time.NewTicker(config.FlushInterval)
-		go bw.autoFlush()
+		bw.done.Go(bw.autoFlush)
 	}
 
 	return bw
@@ -40,7 +44,11 @@ func (bw *bufferedWriter) Write(p []byte) (int, error) {
 	bw.mu.Lock()
 	defer bw.mu.Unlock()
 
-	return bw.buffer.Write(p)
+	n, err := bw.buffer.Write(p)
+	if bw.closed {
+		err = errors.Join(err, bw.buffer.Flush())
+	}
+	return n, err
 }
 
 // autoFlush periodically flushes the buffer.
@@ -64,14 +72,20 @@ func (bw *bufferedWriter) Flush() error {
 	return bw.buffer.Flush()
 }
 
-// Close closes the buffered writer.
+// Close stops the flush goroutine and flushes the buffer. Later writes are
+// flushed immediately. It is safe to call more than once.
 func (bw *bufferedWriter) Close() error {
-	if bw.ticker != nil {
-		bw.ticker.Stop()
-	}
-	close(bw.stopChan)
+	bw.once.Do(func() {
+		if bw.ticker != nil {
+			bw.ticker.Stop()
+		}
+		close(bw.stopChan)
+		bw.done.Wait()
 
-	bw.mu.Lock()
-	defer bw.mu.Unlock()
-	return bw.buffer.Flush()
+		bw.mu.Lock()
+		bw.closed = true
+		bw.mu.Unlock()
+	})
+
+	return bw.Flush()
 }

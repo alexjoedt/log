@@ -308,3 +308,30 @@ func TestRotationDoesNotBlockWritesWhileCompressing(t *testing.T) {
 		t.Errorf("expected the backup to be compressed once Close returns, got %v", matches)
 	}
 }
+
+func TestRotationReopensWithoutRotatingAfterClose(t *testing.T) {
+	path, f := rotatingFile(t, "app.log", 0o644)
+
+	logger := New(WithWriter(f), WithRotation(1, 5, 0, false), WithFormat(FormatCLI))
+	logger.Info("first")
+	if err := logger.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	logger.Info("second")
+	if err := logger.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	if files, _ := dirSize(t, filepath.Dir(path)); files != 1 {
+		t.Errorf("expected one file, got %d", files)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"first", "second"} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("file lacks %q, holds %q", want, data)
+		}
+	}
+}
