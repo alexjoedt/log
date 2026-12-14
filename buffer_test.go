@@ -112,22 +112,9 @@ func TestBufferFlushesErrorThroughSlogHandler(t *testing.T) {
 	}
 }
 
-func TestFlush(t *testing.T) {
-	logger, buf := bufferedLogger(FormatCLI)
-
-	logger.Info("hello")
-	if buf.Len() != 0 {
-		t.Fatalf("Info was flushed early: %q", buf.String())
-	}
+func TestFlushWithoutBufferReturnsNil(t *testing.T) {
+	logger := New(WithWriter(&bytes.Buffer{}))
 	if err := logger.Flush(); err != nil {
-		t.Fatalf("Flush: %v", err)
-	}
-	if !strings.Contains(buf.String(), "hello") {
-		t.Errorf("writer lacks message, holds %q", buf.String())
-	}
-
-	unbuffered := New(WithWriter(&bytes.Buffer{}))
-	if err := unbuffered.Flush(); err != nil {
 		t.Errorf("Flush without buffer = %v, want nil", err)
 	}
 }
@@ -167,7 +154,6 @@ func TestBufferSurvivesFailedOversizedWrite(t *testing.T) {
 
 	logger.Info("a record that is larger than the buffer")
 	logger.Info("another record that is larger than the buffer")
-	logger.Flush()
 
 	if !strings.Contains(w.buf.String(), "another record") {
 		t.Errorf("writer holds %q, want the later record", w.buf.String())
@@ -312,6 +298,22 @@ func TestCloseWritesBufferedOutputToRotatedFile(t *testing.T) {
 func TestCloseThroughSlogHandler(t *testing.T) {
 	buf := &bytes.Buffer{}
 	handler := NewHandler(WithWriter(buf), WithBuffer(8192, 0))
+
+	derivedLogger := slog.New(handler).With("k", "v")
+	derivedLogger.Info("flushed")
+	if buf.Len() != 0 {
+		t.Fatalf("Info was flushed early: %q", buf.String())
+	}
+	flusher, ok := derivedLogger.Handler().(interface{ Flush() error })
+	if !ok {
+		t.Fatalf("%T does not implement Flush", derivedLogger.Handler())
+	}
+	if err := flusher.Flush(); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+	if !strings.Contains(buf.String(), "flushed") {
+		t.Fatalf("Flush did not write the message, writer holds %q", buf.String())
+	}
 
 	slog.New(handler).Info("pending")
 	closer, ok := slog.New(handler).Handler().(io.Closer)

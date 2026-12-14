@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -318,7 +319,10 @@ func TestCloseBlocksWritesWhileWaiting(t *testing.T) {
 
 	closed := make(chan error, 1)
 	go func() { closed <- w.Close() }()
-	time.Sleep(50 * time.Millisecond)
+	for w.mu.TryLock() {
+		w.mu.Unlock()
+		runtime.Gosched()
+	}
 	written := make(chan error, 1)
 	go func() {
 		_, err := w.Write(chunk)
