@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"runtime"
+	"slices"
 	"sync"
 	"time"
 )
@@ -281,16 +282,8 @@ func buildHandler(config *Config) slog.Handler {
 		handler = newConsoleHandler(writer, config)
 	}
 
-	// Wrap handler with hooks if any
-	if len(config.Hooks) > 0 || len(getGlobalHooks()) > 0 {
-		handler = &hookHandler{
-			handler: handler,
-			hooks:   append(getGlobalHooks(), config.Hooks...),
-			leveler: config.leveler,
-		}
-	}
-
-	return handler
+	// Always wrap: global hooks may be registered after this handler is built.
+	return &hookHandler{handler: handler, hooks: config.Hooks}
 }
 
 // New creates a new Logger with the given options.
@@ -451,7 +444,7 @@ func (l *Logger) IsLevelEnabled(level Level) bool {
 }
 
 // log is the internal logging function that handles all levels.
-func (l *Logger) log(level Level, msg string, args ...any) {
+func (l *Logger) log(ctx context.Context, level Level, msg string, args ...any) {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
 
@@ -470,7 +463,7 @@ func (l *Logger) log(level Level, msg string, args ...any) {
 	r.Add(args...)
 
 	// Handle the record
-	_ = l.slog.Handler().Handle(context.Background(), r)
+	_ = l.slog.Handler().Handle(ctx, r)
 
 	// If this is a FATAL level, call exit handler
 	if level == FATAL {
@@ -483,107 +476,68 @@ func (l *Logger) log(level Level, msg string, args ...any) {
 
 // Trace logs at TRACE level.
 func (l *Logger) Trace(msg string, args ...any) {
-	l.log(TRACE, msg, args...)
+	l.log(context.Background(), TRACE, msg, args...)
 }
 
 // Debug logs at DEBUG level.
 func (l *Logger) Debug(msg string, args ...any) {
-	l.log(DEBUG, msg, args...)
+	l.log(context.Background(), DEBUG, msg, args...)
 }
 
 // Info logs at INFO level.
 func (l *Logger) Info(msg string, args ...any) {
-	l.log(INFO, msg, args...)
+	l.log(context.Background(), INFO, msg, args...)
 }
 
 // Warn logs at WARN level.
 func (l *Logger) Warn(msg string, args ...any) {
-	l.log(WARN, msg, args...)
+	l.log(context.Background(), WARN, msg, args...)
 }
 
 // Error logs at ERROR level.
 func (l *Logger) Error(msg string, args ...any) {
-	l.log(ERROR, msg, args...)
+	l.log(context.Background(), ERROR, msg, args...)
 }
 
 // Fatal logs at FATAL level and then exits.
 func (l *Logger) Fatal(msg string, args ...any) {
-	l.log(FATAL, msg, args...)
+	l.log(context.Background(), FATAL, msg, args...)
 }
 
 // Success logs a success message (CLI-friendly, message only).
 // This is intended for CLI applications to indicate successful operations.
 // When using FormatCLI, it renders with a green checkmark symbol.
-// For other formats, it logs at INFO level.
+// It logs at INFO level, so it is filtered and passed to hooks like Info.
 //
 // Example:
 //
 //	logger.Success("Deployment completed successfully")
 func (l *Logger) Success(msg string) {
-	l.mu.RLock()
-	defer l.mu.RUnlock()
-
-	// For CLI format, write directly to handler for custom rendering
-	if l.format == FormatCLI {
-		if cliHandler, ok := l.slog.Handler().(*cliHandler); ok {
-			_ = cliHandler.handleCLISuccess(msg)
-			return
-		}
-		// If handler is wrapped, fall through to regular logging
-	}
-
-	// For other formats, just log at INFO level
-	l.log(INFO, msg)
+	l.log(withCLIStyle(styleSuccess), INFO, msg)
 }
 
 // Failure logs a failure message (CLI-friendly, message only).
 // This is intended for CLI applications to indicate failed operations.
 // When using FormatCLI, it renders with a red X symbol.
-// For other formats, it logs at ERROR level.
+// It logs at ERROR level, so it is filtered and passed to hooks like Error.
 //
 // Example:
 //
 //	logger.Failure("Deployment failed")
 func (l *Logger) Failure(msg string) {
-	l.mu.RLock()
-	defer l.mu.RUnlock()
-
-	// For CLI format, write directly to handler for custom rendering
-	if l.format == FormatCLI {
-		if cliHandler, ok := l.slog.Handler().(*cliHandler); ok {
-			_ = cliHandler.handleCLIFailure(msg)
-			return
-		}
-		// If handler is wrapped, fall through to regular logging
-	}
-
-	// For other formats, just log at ERROR level
-	l.log(ERROR, msg)
+	l.log(withCLIStyle(styleFailure), ERROR, msg)
 }
 
 // Step logs a step/progress message (CLI-friendly, message only).
 // This is intended for CLI applications to indicate progress or steps.
 // When using FormatCLI, it renders with a blue bullet symbol.
-// For other formats, it logs at INFO level.
+// It logs at INFO level, so it is filtered and passed to hooks like Info.
 //
 // Example:
 //
 //	logger.Step("Building application...")
 func (l *Logger) Step(msg string) {
-	l.mu.RLock()
-	defer l.mu.RUnlock()
-
-	// For CLI format, write directly to handler for custom rendering
-	if l.format == FormatCLI {
-		if cliHandler, ok := l.slog.Handler().(*cliHandler); ok {
-			_ = cliHandler.handleCLIStep(msg)
-			return
-		}
-		// If handler is wrapped, fall through to regular logging
-	}
-
-	// For other formats, just log at INFO level
-	l.log(INFO, msg)
+	l.log(withCLIStyle(styleStep), INFO, msg)
 }
 
 // Writer returns an io.Writer that writes to the logger at the given level.
@@ -601,7 +555,7 @@ type logWriter struct {
 }
 
 func (w *logWriter) Write(p []byte) (n int, err error) {
-	w.logger.log(w.level, string(p))
+	w.logger.log(context.Background(), w.level, string(p))
 	return len(p), nil
 }
 
@@ -620,11 +574,16 @@ func (mw *multiWriter) Write(p []byte) (n int, err error) {
 	return len(p), nil
 }
 
-// hookHandler wraps a handler and calls hooks before logging.
+// hookHandler wraps a handler and calls the global hooks, then the logger's
+// own hooks, before logging.
 type hookHandler struct {
 	handler slog.Handler
 	hooks   []Hook
-	leveler slog.Leveler
+
+	// State from WithAttrs and WithGroup, so entries carry the logger's fields.
+	fields []any
+	err    error
+	prefix string
 }
 
 func (h *hookHandler) Enabled(ctx context.Context, level slog.Level) bool {
@@ -632,47 +591,63 @@ func (h *hookHandler) Enabled(ctx context.Context, level slog.Level) bool {
 }
 
 func (h *hookHandler) Handle(ctx context.Context, r slog.Record) error {
-	// Create entry for hooks
+	global := getGlobalHooks()
+	if len(global)+len(h.hooks) == 0 {
+		return h.handler.Handle(ctx, r)
+	}
+
 	entry := &Entry{
 		Level:   Level(r.Level),
 		Message: r.Message,
 		Time:    r.Time,
-		Fields:  []any{},
+		Fields:  append([]any{}, h.fields...),
+		Error:   h.err,
 	}
-
-	// Extract fields
 	r.Attrs(func(a slog.Attr) bool {
-		entry.Fields = append(entry.Fields, a.Key, a.Value.Any())
-		if a.Key == "error" {
-			if err, ok := a.Value.Any().(error); ok {
-				entry.Error = err
-			}
-		}
+		h.addField(entry, a)
 		return true
 	})
 
-	// Call hooks
-	for _, hook := range h.hooks {
-		if err := hook(entry); err != nil {
-			return err
+	for _, hooks := range [][]Hook{global, h.hooks} {
+		for _, hook := range hooks {
+			if err := hook(entry); err != nil {
+				return err
+			}
 		}
 	}
 
 	return h.handler.Handle(ctx, r)
 }
 
-func (h *hookHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
-	return &hookHandler{
-		handler: h.handler.WithAttrs(attrs),
-		hooks:   h.hooks,
-		leveler: h.leveler,
+// addField appends a to the entry, qualifying its key with the open groups.
+func (h *hookHandler) addField(entry *Entry, a slog.Attr) {
+	entry.Fields = append(entry.Fields, h.prefix+a.Key, a.Value.Any())
+	if a.Key == "error" {
+		if err, ok := a.Value.Any().(error); ok {
+			entry.Error = err
+		}
 	}
 }
 
-func (h *hookHandler) WithGroup(name string) slog.Handler {
-	return &hookHandler{
-		handler: h.handler.WithGroup(name),
-		hooks:   h.hooks,
-		leveler: h.leveler,
+func (h *hookHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	entry := &Entry{Fields: slices.Clip(h.fields), Error: h.err}
+	for _, a := range attrs {
+		h.addField(entry, a)
 	}
+
+	next := *h
+	next.handler = h.handler.WithAttrs(attrs)
+	next.fields, next.err = entry.Fields, entry.Error
+	return &next
+}
+
+func (h *hookHandler) WithGroup(name string) slog.Handler {
+	if name == "" {
+		return h
+	}
+
+	next := *h
+	next.handler = h.handler.WithGroup(name)
+	next.prefix = h.prefix + name + "."
+	return &next
 }

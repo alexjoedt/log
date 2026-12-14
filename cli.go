@@ -25,6 +25,26 @@ const (
 	colorGreen = "\033[32m"
 )
 
+// cliStyle is the symbol and color of a Success, Failure or Step line. It
+// travels to the handler in the context, so the record still passes the level
+// filter and any wrapping handler such as hooks.
+type cliStyle struct {
+	symbol string
+	color  string
+}
+
+var (
+	styleSuccess = cliStyle{symbol: symbolSuccess, color: colorGreen}
+	styleFailure = cliStyle{symbol: symbolFailure, color: colorRed}
+	styleStep    = cliStyle{symbol: symbolInfo, color: colorBlue}
+)
+
+type cliStyleKey struct{}
+
+func withCLIStyle(style cliStyle) context.Context {
+	return context.WithValue(context.Background(), cliStyleKey{}, style)
+}
+
 // cliHandler is a custom slog.Handler optimized for CLI output.
 // It renders symbol-prefixed messages. Key=value fields are appended when
 // useFields is true (controlled via WithCLIFields).
@@ -60,21 +80,23 @@ func (h *cliHandler) Enabled(_ context.Context, level slog.Level) bool {
 
 // Handle formats and writes a log record in CLI style.
 // Format: [symbol] message key=value key=value …
-func (h *cliHandler) Handle(_ context.Context, r slog.Record) error {
+func (h *cliHandler) Handle(ctx context.Context, r slog.Record) error {
 	buf := make([]byte, 0, 256)
+
+	level := Level(r.Level)
+	style, styled := ctx.Value(cliStyleKey{}).(cliStyle)
+	if !styled {
+		style = cliStyle{symbol: h.getSymbol(level), color: h.getColor(level)}
+	}
 
 	// Add symbol prefix (if enabled)
 	if h.useSymbols {
-		level := Level(r.Level)
-		symbol := h.getSymbol(level)
-
 		if h.useColors {
-			color := h.getColor(level)
-			buf = append(buf, color...)
-			buf = append(buf, symbol...)
+			buf = append(buf, style.color...)
+			buf = append(buf, style.symbol...)
 			buf = append(buf, colorReset...)
 		} else {
-			buf = append(buf, symbol...)
+			buf = append(buf, style.symbol...)
 		}
 		buf = append(buf, ' ')
 	}
@@ -82,7 +104,8 @@ func (h *cliHandler) Handle(_ context.Context, r slog.Record) error {
 	// Message
 	buf = append(buf, r.Message...)
 
-	if h.useFields {
+	// Success, Failure and Step are message only.
+	if h.useFields && !styled {
 		// Persistent attributes (added via WithAttrs)
 		for _, a := range h.attrs {
 			pre := len(buf)
@@ -301,79 +324,4 @@ func NewCLILogger(opts ...Option) *Logger {
 
 	// User options override defaults
 	return New(append(defaults, opts...)...)
-}
-
-// handleCLISuccess handles success messages specially for CLI output.
-func (h *cliHandler) handleCLISuccess(msg string) error {
-	buf := make([]byte, 0, 256)
-
-	// Add success symbol
-	if h.useSymbols {
-		if h.useColors {
-			buf = append(buf, colorGreen...)
-			buf = append(buf, symbolSuccess...)
-			buf = append(buf, colorReset...)
-		} else {
-			buf = append(buf, symbolSuccess...)
-		}
-		buf = append(buf, ' ')
-	}
-
-	// Message
-	buf = append(buf, msg...)
-	buf = append(buf, '\n')
-
-	// Write
-	_, err := h.writer.Write(buf)
-	return err
-}
-
-// handleCLIFailure handles failure messages specially for CLI output.
-func (h *cliHandler) handleCLIFailure(msg string) error {
-	buf := make([]byte, 0, 256)
-
-	// Add failure symbol
-	if h.useSymbols {
-		if h.useColors {
-			buf = append(buf, colorRed...)
-			buf = append(buf, symbolFailure...)
-			buf = append(buf, colorReset...)
-		} else {
-			buf = append(buf, symbolFailure...)
-		}
-		buf = append(buf, ' ')
-	}
-
-	// Message
-	buf = append(buf, msg...)
-	buf = append(buf, '\n')
-
-	// Write
-	_, err := h.writer.Write(buf)
-	return err
-}
-
-// handleCLIStep handles step messages specially for CLI output.
-func (h *cliHandler) handleCLIStep(msg string) error {
-	buf := make([]byte, 0, 256)
-
-	// Add info symbol
-	if h.useSymbols {
-		if h.useColors {
-			buf = append(buf, colorBlue...)
-			buf = append(buf, symbolInfo...)
-			buf = append(buf, colorReset...)
-		} else {
-			buf = append(buf, symbolInfo...)
-		}
-		buf = append(buf, ' ')
-	}
-
-	// Message
-	buf = append(buf, msg...)
-	buf = append(buf, '\n')
-
-	// Write
-	_, err := h.writer.Write(buf)
-	return err
 }
