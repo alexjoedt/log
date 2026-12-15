@@ -3,6 +3,7 @@ package log
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"strings"
@@ -1147,5 +1148,62 @@ func TestConfigLevelMethod(t *testing.T) {
 	}
 	if config3.Level() != INFO {
 		t.Errorf("Config.Level() with nil = %v, want %v (default)", config3.Level(), INFO)
+	}
+}
+
+func TestPackageFunctionsReportCallerFile(t *testing.T) {
+	tests := []struct {
+		name string
+		call func()
+	}{
+		{"Trace", func() { Trace("m") }},
+		{"Debug", func() { Debug("m") }},
+		{"Info", func() { Info("m") }},
+		{"Warn", func() { Warn("m") }},
+		{"Error", func() { Error("m") }},
+		{"Fatal", func() { Fatal("m") }},
+		{"Success", func() { Success("m") }},
+		{"Failure", func() { Failure("m") }},
+		{"Step", func() { Step("m") }},
+	}
+
+	replaceExitHandler(t, func(int) {})
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			prev := Default()
+			SetDefault(New(WithWriter(&buf), WithFormat(FormatJSON), WithCaller(), WithLevel(TRACE)))
+			t.Cleanup(func() { SetDefault(prev) })
+
+			tt.call()
+
+			assertSourceFile(t, buf.Bytes(), "log_test.go")
+		})
+	}
+}
+
+func TestLoggerMethodReportsCallerFile(t *testing.T) {
+	var buf bytes.Buffer
+	logger := New(WithWriter(&buf), WithFormat(FormatJSON), WithCaller())
+
+	logger.Info("m")
+
+	assertSourceFile(t, buf.Bytes(), "log_test.go")
+}
+
+func assertSourceFile(t *testing.T, line []byte, wantSuffix string) {
+	t.Helper()
+	var rec struct {
+		Source struct {
+			File string `json:"file"`
+			Line int    `json:"line"`
+		} `json:"source"`
+	}
+	if err := json.Unmarshal(line, &rec); err != nil {
+		t.Fatalf("decoding %q: %v", line, err)
+	}
+	if !strings.HasSuffix(rec.Source.File, wantSuffix) {
+		t.Errorf("source.file = %q, want suffix %q", rec.Source.File, wantSuffix)
 	}
 }
