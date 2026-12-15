@@ -7,30 +7,37 @@ import (
 	"log/slog"
 	"os"
 	"runtime"
+	"runtime/debug"
 	"slices"
-	"sync"
 	"time"
 )
 
-// removeTimeAttr is a ReplaceAttr function that removes the time attribute from log records.
-func removeTimeAttr(groups []string, a slog.Attr) slog.Attr {
-	if a.Key == slog.TimeKey && len(groups) == 0 {
-		return slog.Attr{}
+// replaceAttr returns a ReplaceAttr function that names the TRACE and FATAL
+// levels and, when dropTime is set, removes the time attribute.
+func replaceAttr(dropTime bool) func([]string, slog.Attr) slog.Attr {
+	return func(groups []string, a slog.Attr) slog.Attr {
+		if len(groups) > 0 {
+			return a
+		}
+		switch a.Key {
+		case slog.TimeKey:
+			if dropTime {
+				return slog.Attr{}
+			}
+		case slog.LevelKey:
+			if l, ok := a.Value.Any().(slog.Level); ok && (Level(l) == TRACE || Level(l) == FATAL) {
+				a.Value = slog.StringValue(Level(l).String())
+			}
+		}
+		return a
 	}
-	return a
 }
 
 // Logger is the main logging type that wraps slog.Logger with enhanced features.
 type Logger struct {
 	slog   *slog.Logger
-	level  Level
-	format Format
-	writer io.Writer
-	fields []any
-	hooks  []Hook
 	config *Config
 	out    *output
-	mu     sync.RWMutex
 }
 
 // Config holds the configuration for a Logger.
@@ -43,7 +50,8 @@ type Config struct {
 	ShowCaller       bool
 	CallerSkip       int
 	DefaultFields    []any
-	EnableStackTrace Level // Show stack trace for this level and above
+	EnableStackTrace Level // Level for WithStackTrace; has no effect unless set through WithStackTrace
+	stackTrace       bool  // set by WithStackTrace; EnableStackTrace's zero value is INFO
 
 	// Rotation settings
 	Rotation *RotationConfig
@@ -178,10 +186,17 @@ func WithDefaultFields(args ...any) Option {
 	}
 }
 
-// WithStackTrace enables stack traces for the given level and above.
+// WithStackTrace adds a "stacktrace" attribute to every record at level or
+// above. Its value is the stack of the logging goroutine, including the
+// logger's own frames. In the console, CLI and text formats it is printed as
+// one quoted value with escaped newlines; the CLI format shows fields only
+// with WithCLIFields(true) or NewCLILogger. The stack is captured before
+// sampling decides, so with WithSampling a dropped record below ERROR still
+// pays for it.
 func WithStackTrace(level Level) Option {
 	return func(c *Config) {
 		c.EnableStackTrace = level
+		c.stackTrace = true
 	}
 }
 
@@ -297,20 +312,16 @@ func buildHandler(config *Config) *hookHandler {
 	switch config.Format {
 	case FormatJSON:
 		opts := &slog.HandlerOptions{
-			Level:     config.leveler,
-			AddSource: config.ShowCaller,
-		}
-		if config.DisableTimestamp {
-			opts.ReplaceAttr = removeTimeAttr
+			Level:       config.leveler,
+			AddSource:   config.ShowCaller,
+			ReplaceAttr: replaceAttr(config.DisableTimestamp),
 		}
 		handler = slog.NewJSONHandler(writer, opts)
 	case FormatText:
 		opts := &slog.HandlerOptions{
-			Level:     config.leveler,
-			AddSource: config.ShowCaller,
-		}
-		if config.DisableTimestamp {
-			opts.ReplaceAttr = removeTimeAttr
+			Level:       config.leveler,
+			AddSource:   config.ShowCaller,
+			ReplaceAttr: replaceAttr(config.DisableTimestamp),
 		}
 		handler = slog.NewTextHandler(writer, opts)
 	case FormatConsole:
@@ -322,7 +333,13 @@ func buildHandler(config *Config) *hookHandler {
 	}
 
 	// Always wrap: global hooks may be registered after this handler is built.
-	return &hookHandler{handler: handler, hooks: config.Hooks, out: out}
+	return &hookHandler{
+		handler:    handler,
+		hooks:      config.Hooks,
+		out:        out,
+		stackTrace: config.stackTrace,
+		stackLevel: config.EnableStackTrace.Level(),
+	}
 }
 
 // New creates a new Logger with the given options.
@@ -347,16 +364,6 @@ func New(opts ...Option) *Logger {
 	// Build the handler
 	hook := buildHandler(config)
 
-	// Determine the writer for Logger struct
-	var writer io.Writer
-	if len(config.Writers) > 1 {
-		writer = &multiWriter{writers: config.Writers}
-	} else if len(config.Writers) == 1 {
-		writer = config.Writers[0]
-	} else {
-		writer = config.Writer
-	}
-
 	// Create the slog logger
 	slogLogger := slog.New(hook)
 
@@ -367,11 +374,6 @@ func New(opts ...Option) *Logger {
 
 	return &Logger{
 		slog:   slogLogger,
-		level:  config.Level(),
-		format: config.Format,
-		writer: writer,
-		fields: config.DefaultFields,
-		hooks:  config.Hooks,
 		config: config,
 		out:    hook.out,
 	}
@@ -449,28 +451,14 @@ func NewHandler(opts ...Option) slog.Handler {
 
 // Slog returns the underlying *slog.Logger for compatibility.
 func (l *Logger) Slog() *slog.Logger {
-	l.mu.RLock()
-	defer l.mu.RUnlock()
 	return l.slog
 }
 
 // WithFields creates a new logger with additional fields.
 // This follows the immutable pattern - returns a new instance.
 func (l *Logger) WithFields(args ...any) *Logger {
-	l.mu.RLock()
-	defer l.mu.RUnlock()
-
-	newFields := make([]any, len(l.fields)+len(args))
-	copy(newFields, l.fields)
-	copy(newFields[len(l.fields):], args)
-
 	return &Logger{
 		slog:   l.slog.With(args...),
-		level:  l.level,
-		format: l.format,
-		writer: l.writer,
-		fields: newFields,
-		hooks:  l.hooks,
 		config: l.config,
 		out:    l.out,
 	}
@@ -492,16 +480,11 @@ func (l *Logger) Close() error {
 // IsLevelEnabled returns true if the given level is enabled.
 // This checks against the current log level, which may be dynamic.
 func (l *Logger) IsLevelEnabled(level Level) bool {
-	l.mu.RLock()
-	defer l.mu.RUnlock()
 	return level.Level() >= l.config.leveler.Level()
 }
 
 // log is the internal logging function that handles all levels.
 func (l *Logger) log(ctx context.Context, level Level, msg string, args ...any) {
-	l.mu.RLock()
-	defer l.mu.RUnlock()
-
 	if !l.IsLevelEnabled(level) {
 		return
 	}
@@ -513,7 +496,7 @@ func (l *Logger) log(ctx context.Context, level Level, msg string, args ...any) 
 	}
 
 	// Create record
-	r := slog.NewRecord(time.Now(), level.ToSlogLevel(), msg, pcs[0])
+	r := slog.NewRecord(time.Now(), level.Level(), msg, pcs[0])
 	r.Add(args...)
 
 	// Handle the record
@@ -521,9 +504,6 @@ func (l *Logger) log(ctx context.Context, level Level, msg string, args ...any) 
 
 	// If this is a FATAL level, call exit handler
 	if level == FATAL {
-		if l.config.EnableStackTrace >= FATAL {
-			// TODO: Add stack trace
-		}
 		_ = l.Flush()
 		getExitHandler()(1)
 	}
@@ -636,6 +616,9 @@ type hookHandler struct {
 	hooks   []Hook
 	out     *output
 
+	stackTrace bool
+	stackLevel slog.Level
+
 	// State from WithAttrs and WithGroup, so entries carry the logger's fields.
 	fields []any
 	err    error
@@ -658,6 +641,12 @@ func (h *hookHandler) Enabled(ctx context.Context, level slog.Level) bool {
 }
 
 func (h *hookHandler) Handle(ctx context.Context, r slog.Record) error {
+	if h.stackTrace && r.Level >= h.stackLevel {
+		r = r.Clone()
+		// ponytail: whole goroutine stack including the logger's frames; trim them if anyone minds.
+		r.AddAttrs(slog.String("stacktrace", string(debug.Stack())))
+	}
+
 	global := getGlobalHooks()
 	if len(global)+len(h.hooks) == 0 {
 		return h.handleAndFlush(ctx, r)

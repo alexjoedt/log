@@ -159,47 +159,47 @@ func getExitHandler() func(int) {
 
 // Trace logs at TRACE level with the default logger.
 func Trace(msg string, args ...any) {
-	Default().Trace(msg, args...)
+	Default().log(context.Background(), TRACE, msg, args...)
 }
 
 // Debug logs at DEBUG level with the default logger.
 func Debug(msg string, args ...any) {
-	Default().Debug(msg, args...)
+	Default().log(context.Background(), DEBUG, msg, args...)
 }
 
 // Info logs at INFO level with the default logger.
 func Info(msg string, args ...any) {
-	Default().Info(msg, args...)
+	Default().log(context.Background(), INFO, msg, args...)
 }
 
 // Warn logs at WARN level with the default logger.
 func Warn(msg string, args ...any) {
-	Default().Warn(msg, args...)
+	Default().log(context.Background(), WARN, msg, args...)
 }
 
 // Error logs at ERROR level with the default logger.
 func Error(msg string, args ...any) {
-	Default().Error(msg, args...)
+	Default().log(context.Background(), ERROR, msg, args...)
 }
 
 // Fatal logs at FATAL level with the default logger and then exits.
 func Fatal(msg string, args ...any) {
-	Default().Fatal(msg, args...)
+	Default().log(context.Background(), FATAL, msg, args...)
 }
 
 // Success logs a success message with the default logger.
 func Success(msg string) {
-	Default().Success(msg)
+	Default().log(withCLIStyle(styleSuccess), INFO, msg)
 }
 
 // Failure logs a failure message with the default logger.
 func Failure(msg string) {
-	Default().Failure(msg)
+	Default().log(withCLIStyle(styleFailure), ERROR, msg)
 }
 
 // Step logs a step/progress message with the default logger.
 func Step(msg string) {
-	Default().Step(msg)
+	Default().log(withCLIStyle(styleStep), INFO, msg)
 }
 
 // IsTraceEnabled returns true if TRACE level is enabled.
@@ -325,22 +325,28 @@ func FromContext(ctx context.Context) *Logger {
 //
 // If the input doesn't match any recognized level, it returns ERROR as the default.
 func ParseLogLevel(levelStr string) Level {
-	normalized := strings.ToLower(strings.TrimSpace(levelStr))
+	if l, ok := parseLevel(levelStr); ok {
+		return l
+	}
+	return ERROR
+}
 
-	switch normalized {
+// parseLevel is the spelling table shared by ParseLogLevel and LOG_LEVEL.
+func parseLevel(s string) (Level, bool) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
 	case "trace", "trc":
-		return TRACE
+		return TRACE, true
 	case "debug", "dbg":
-		return DEBUG
+		return DEBUG, true
 	case "info", "inf":
-		return INFO
+		return INFO, true
 	case "warning", "warn":
-		return WARN
+		return WARN, true
 	case "error", "err":
-		return ERROR
+		return ERROR, true
 	case "fatal", "fat", "fatl", "ftl":
-		return FATAL
+		return FATAL, true
 	default:
-		return ERROR
+		return 0, false
 	}
 }

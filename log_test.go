@@ -3,6 +3,7 @@ package log
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"strings"
@@ -1147,5 +1148,190 @@ func TestConfigLevelMethod(t *testing.T) {
 	}
 	if config3.Level() != INFO {
 		t.Errorf("Config.Level() with nil = %v, want %v (default)", config3.Level(), INFO)
+	}
+}
+
+func TestPackageFunctionsReportCallerFile(t *testing.T) {
+	tests := []struct {
+		name string
+		call func()
+	}{
+		{"Trace", func() { Trace("m") }},
+		{"Debug", func() { Debug("m") }},
+		{"Info", func() { Info("m") }},
+		{"Warn", func() { Warn("m") }},
+		{"Error", func() { Error("m") }},
+		{"Fatal", func() { Fatal("m") }},
+		{"Success", func() { Success("m") }},
+		{"Failure", func() { Failure("m") }},
+		{"Step", func() { Step("m") }},
+	}
+
+	replaceExitHandler(t, func(int) {})
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			prev := Default()
+			SetDefault(New(WithWriter(&buf), WithFormat(FormatJSON), WithCaller(), WithLevel(TRACE)))
+			t.Cleanup(func() { SetDefault(prev) })
+
+			tt.call()
+
+			assertSourceFile(t, buf.Bytes(), "log_test.go")
+		})
+	}
+}
+
+func TestLoggerMethodReportsCallerFile(t *testing.T) {
+	var buf bytes.Buffer
+	logger := New(WithWriter(&buf), WithFormat(FormatJSON), WithCaller())
+
+	logger.Info("m")
+
+	assertSourceFile(t, buf.Bytes(), "log_test.go")
+}
+
+func assertSourceFile(t *testing.T, line []byte, wantSuffix string) {
+	t.Helper()
+	var rec struct {
+		Source struct {
+			File string `json:"file"`
+		} `json:"source"`
+	}
+	if err := json.Unmarshal(line, &rec); err != nil {
+		t.Fatalf("decoding %q: %v", line, err)
+	}
+	if !strings.HasSuffix(rec.Source.File, wantSuffix) {
+		t.Errorf("source.file = %q, want suffix %q", rec.Source.File, wantSuffix)
+	}
+}
+
+func TestStdHandlersPrintLevelNames(t *testing.T) {
+	replaceExitHandler(t, func(int) {})
+
+	tests := []struct {
+		name   string
+		format Format
+		call   func(*Logger)
+		want   string
+		notIn  string
+	}{
+		{"json trace", FormatJSON, func(l *Logger) { l.Trace("m") }, `"level":"TRACE"`, "DEBUG-4"},
+		{"json fatal", FormatJSON, func(l *Logger) { l.Fatal("m") }, `"level":"FATAL"`, "ERROR+4"},
+		{"text trace", FormatText, func(l *Logger) { l.Trace("m") }, `level=TRACE`, "DEBUG-4"},
+		{"text fatal", FormatText, func(l *Logger) { l.Fatal("m") }, `level=FATAL`, "ERROR+4"},
+		{"json debug", FormatJSON, func(l *Logger) { l.Debug("m") }, `"level":"DEBUG"`, "TRACE"},
+		{"json info", FormatJSON, func(l *Logger) { l.Info("m") }, `"level":"INFO"`, "FATAL"},
+		{"json warn", FormatJSON, func(l *Logger) { l.Warn("m") }, `"level":"WARN"`, "FATAL"},
+		{"json error", FormatJSON, func(l *Logger) { l.Error("m") }, `"level":"ERROR"`, "FATAL"},
+		{"text debug", FormatText, func(l *Logger) { l.Debug("m") }, `level=DEBUG`, "TRACE"},
+		{"text error", FormatText, func(l *Logger) { l.Error("m") }, `level=ERROR`, "FATAL"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			tt.call(New(WithWriter(&buf), WithFormat(tt.format), WithLevel(TRACE)))
+
+			got := buf.String()
+			if !strings.Contains(got, tt.want) {
+				t.Errorf("output %q does not contain %q", got, tt.want)
+			}
+			if strings.Contains(got, tt.notIn) {
+				t.Errorf("output %q contains %q", got, tt.notIn)
+			}
+		})
+	}
+}
+
+func TestStdHandlersKeepIntermediateLevelOffsets(t *testing.T) {
+	var buf bytes.Buffer
+	h := NewHandler(WithWriter(&buf), WithFormat(FormatJSON))
+	rec := slog.NewRecord(time.Now(), slog.Level(2), "m", 0)
+	if err := h.Handle(context.Background(), rec); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(buf.String(), `"level":"INFO+2"`) {
+		t.Errorf("output %q does not keep INFO+2", buf.String())
+	}
+}
+
+func TestStdHandlersLeaveUserLevelAttrAlone(t *testing.T) {
+	var buf bytes.Buffer
+	New(WithWriter(&buf), WithFormat(FormatJSON)).Info("m", slog.Group("g", slog.String("level", "gold")))
+
+	if !strings.Contains(buf.String(), `"g":{"level":"gold"}`) {
+		t.Errorf("group attribute rewritten: %q", buf.String())
+	}
+}
+
+func TestStdHandlersLevelNamesWithoutTimestamp(t *testing.T) {
+	replaceExitHandler(t, func(int) {})
+
+	for _, format := range []Format{FormatJSON, FormatText} {
+		t.Run(string(format), func(t *testing.T) {
+			var buf bytes.Buffer
+			New(WithWriter(&buf), WithFormat(format), WithoutTimestamp()).Fatal("m")
+
+			got := buf.String()
+			if strings.Contains(got, "time") {
+				t.Errorf("output %q has a time key", got)
+			}
+			if !strings.Contains(got, "FATAL") {
+				t.Errorf("output %q does not print FATAL", got)
+			}
+		})
+	}
+}
+
+func TestGetDefaultLevelFromEnv(t *testing.T) {
+	tests := []struct {
+		env  string
+		want Level
+	}{
+		{"err", ERROR},
+		{" Debug ", DEBUG},
+		{"ftl", FATAL},
+		{"trc", TRACE},
+		{"warning", WARN},
+		{"nonsense", INFO},
+		{"", INFO},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.env, func(t *testing.T) {
+			t.Setenv("LOG_LEVEL", tt.env)
+			if got := getDefaultLevel(); got != tt.want {
+				t.Errorf("LOG_LEVEL=%q: got %v, want %v", tt.env, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestGetDefaultFormatFromEnv(t *testing.T) {
+	tests := []struct {
+		env  string
+		want Format
+	}{
+		{"cli", FormatCLI},
+		{" JSON ", FormatJSON},
+		{"nonsense", FormatConsole},
+		{"", FormatConsole},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.env, func(t *testing.T) {
+			t.Setenv("LOG_FORMAT", tt.env)
+			if got := getDefaultFormat(); got != tt.want {
+				t.Errorf("LOG_FORMAT=%q: got %v, want %v", tt.env, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestParseLogLevelUnknownIsError(t *testing.T) {
+	if got := ParseLogLevel("nonsense"); got != ERROR {
+		t.Errorf("ParseLogLevel(nonsense) = %v, want ERROR", got)
 	}
 }
