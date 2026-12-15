@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // ANSI color codes
@@ -110,7 +112,11 @@ func (h *consoleHandler) Handle(_ context.Context, r slog.Record) error {
 	}
 
 	// Message
-	buf = append(buf, r.Message...)
+	if strings.IndexFunc(r.Message, isEscapedControl) >= 0 {
+		buf = appendEscapedMessage(buf, r.Message)
+	} else {
+		buf = append(buf, r.Message...)
+	}
 
 	// Attributes
 	buf = append(buf, h.preformatted...)
@@ -211,7 +217,12 @@ func appendAttr(buf []byte, a slog.Attr, groups []string, useColors bool) ([]byt
 	if useColors {
 		buf = append(buf, colorCyan...)
 	}
-	buf = append(buf, key...)
+	// An empty key is a Lazy attribute; it stays unquoted.
+	if key != "" && needsQuoting(key) {
+		buf = strconv.AppendQuote(buf, key)
+	} else {
+		buf = append(buf, key...)
+	}
 	if useColors {
 		buf = append(buf, colorReset...)
 	}
@@ -223,7 +234,7 @@ func appendAttr(buf []byte, a slog.Attr, groups []string, useColors bool) ([]byt
 func appendValue(buf []byte, v slog.Value) []byte {
 	switch v.Kind() {
 	case slog.KindString:
-		return append(buf, v.String()...)
+		return appendQuotedIfNeeded(buf, v.String())
 	case slog.KindInt64:
 		return strconv.AppendInt(buf, v.Int64(), 10)
 	case slog.KindUint64:
@@ -237,8 +248,48 @@ func appendValue(buf []byte, v slog.Value) []byte {
 	case slog.KindDuration:
 		return append(buf, v.Duration().String()...)
 	default:
-		return append(buf, fmt.Sprint(v.Any())...)
+		return appendQuotedIfNeeded(buf, fmt.Sprint(v.Any()))
 	}
+}
+
+func appendQuotedIfNeeded(buf []byte, s string) []byte {
+	if needsQuoting(s) {
+		return strconv.AppendQuote(buf, s)
+	}
+	return append(buf, s...)
+}
+
+// needsQuoting reports whether s would be ambiguous in a key=value line.
+func needsQuoting(s string) bool {
+	if s == "" {
+		return true
+	}
+	for _, r := range s {
+		if r == ' ' || r == '=' || r == '"' || !unicode.IsPrint(r) {
+			return true
+		}
+	}
+	return false
+}
+
+func isEscapedControl(r rune) bool {
+	return r != '\t' && unicode.IsControl(r)
+}
+
+// appendEscapedMessage appends msg with control characters other than tab
+// escaped like strconv.Quote does, without the surrounding quotes.
+func appendEscapedMessage(buf []byte, msg string) []byte {
+	for i := 0; i < len(msg); {
+		r, size := utf8.DecodeRuneInString(msg[i:])
+		if isEscapedControl(r) {
+			q := strconv.QuoteRune(r)
+			buf = append(buf, q[1:len(q)-1]...)
+		} else {
+			buf = append(buf, msg[i:i+size]...)
+		}
+		i += size
+	}
+	return buf
 }
 
 // WithAttrs returns a new handler with additional attributes.

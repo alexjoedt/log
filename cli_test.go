@@ -61,3 +61,25 @@ func TestCLIQualifiesKeysWithGroupsOpenWhenAdded(t *testing.T) {
 		t.Errorf("got %q, want %q", buf.String(), want)
 	}
 }
+
+func TestCLIQuotesAmbiguousValues(t *testing.T) {
+	for _, tc := range quotingCases {
+		t.Run(tc.name, func(t *testing.T) {
+			buf := &bytes.Buffer{}
+			NewCLILogger(WithWriter(buf)).Info("msg", "k", tc.in)
+
+			if want := "• msg k=" + tc.want + "\n"; buf.String() != want {
+				t.Errorf("got %q, want %q", buf.String(), want)
+			}
+		})
+	}
+}
+
+func TestCLIKeepsMessageUnchanged(t *testing.T) {
+	buf := &bytes.Buffer{}
+	NewCLILogger(WithWriter(buf)).Info("line one\nline two")
+
+	if want := "• line one\nline two\n"; buf.String() != want {
+		t.Errorf("got %q, want %q", buf.String(), want)
+	}
+}

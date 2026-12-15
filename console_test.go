@@ -2,7 +2,9 @@ package log
 
 import (
 	"bytes"
+	"errors"
 	"log/slog"
+	"strings"
 	"testing"
 )
 
@@ -76,6 +78,98 @@ func TestConsoleDerivedLoggersDoNotShareFields(t *testing.T) {
 	y.Info("m")
 
 	if want := "INFO  m a=1 x=1\nINFO  m a=1 y=2\n"; buf.String() != want {
+		t.Errorf("got %q, want %q", buf.String(), want)
+	}
+}
+
+func TestConsoleInlinesGroupWithEmptyKey(t *testing.T) {
+	buf := &bytes.Buffer{}
+	l := newConsoleTestLogger(buf)
+
+	l.Info("msg", slog.Group("", slog.Int("a", 1)))
+
+	if want := "INFO  msg a=1\n"; buf.String() != want {
+		t.Errorf("got %q, want %q", buf.String(), want)
+	}
+}
+
+var quotingCases = []struct {
+	name string
+	in   string
+	want string
+}{
+	{"space", "hello world", `"hello world"`},
+	{"empty", "", `""`},
+	{"equals", "a=b", `"a=b"`},
+	{"quote", `say "hi"`, `"say \"hi\""`},
+	{"escape", "\x1b[31mred", `"\x1b[31mred"`},
+	{"newline", "a\nb", `"a\nb"`},
+	{"plain", "plain", "plain"},
+	{"path", "/path/to-file_1.txt", "/path/to-file_1.txt"},
+	{"non-ascii", "üñí", "üñí"},
+}
+
+func TestConsoleQuotesAmbiguousValues(t *testing.T) {
+	for _, tc := range quotingCases {
+		t.Run(tc.name, func(t *testing.T) {
+			buf := &bytes.Buffer{}
+			newConsoleTestLogger(buf).Info("msg", "k", tc.in)
+
+			if want := "INFO  msg k=" + tc.want + "\n"; buf.String() != want {
+				t.Errorf("got %q, want %q", buf.String(), want)
+			}
+		})
+	}
+}
+
+func TestConsoleValueCannotForgeLogLine(t *testing.T) {
+	buf := &bytes.Buffer{}
+	newConsoleTestLogger(buf).Info("login failed", "user", "bob\nINFO  login ok user=admin")
+
+	out := buf.String()
+	if strings.Count(out, "\n") != 1 || !strings.HasSuffix(out, "\n") {
+		t.Errorf("want exactly one line, got %q", out)
+	}
+	if want := `user="bob\nINFO  login ok user=admin"`; !strings.Contains(out, want) {
+		t.Errorf("got %q, want it to contain %q", out, want)
+	}
+}
+
+func TestConsoleQuotesErrorValues(t *testing.T) {
+	buf := &bytes.Buffer{}
+	newConsoleTestLogger(buf).Info("msg", "error", errors.New("disk full"))
+
+	if want := "INFO  msg error=\"disk full\"\n"; buf.String() != want {
+		t.Errorf("got %q, want %q", buf.String(), want)
+	}
+}
+
+func TestConsoleQuotesKeys(t *testing.T) {
+	buf := &bytes.Buffer{}
+	newConsoleTestLogger(buf).Info("msg", "my key", "v")
+
+	if want := "INFO  msg \"my key\"=v\n"; buf.String() != want {
+		t.Errorf("got %q, want %q", buf.String(), want)
+	}
+}
+
+func TestConsoleDoesNotQuoteNumbersAndBools(t *testing.T) {
+	buf := &bytes.Buffer{}
+	newConsoleTestLogger(buf).Info("msg", "n", 42, "ok", true)
+
+	if want := "INFO  msg n=42 ok=true\n"; buf.String() != want {
+		t.Errorf("got %q, want %q", buf.String(), want)
+	}
+}
+
+func TestConsoleEscapesControlCharactersInMessage(t *testing.T) {
+	buf := &bytes.Buffer{}
+	l := newConsoleTestLogger(buf)
+
+	l.Info("line one\nline two\x1b[2J")
+	l.Info("a\tb")
+
+	if want := "INFO  line one\\nline two\\x1b[2J\nINFO  a\tb\n"; buf.String() != want {
 		t.Errorf("got %q, want %q", buf.String(), want)
 	}
 }
