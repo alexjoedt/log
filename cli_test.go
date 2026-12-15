@@ -2,6 +2,7 @@ package log
 
 import (
 	"bytes"
+	"log/slog"
 	"testing"
 )
 
@@ -46,6 +47,39 @@ func TestCLIHelpersRenderMessageOnly(t *testing.T) {
 	logger.Info("info")
 
 	if want := "✓ done\n• info request_id=42\n"; buf.String() != want {
+		t.Errorf("got %q, want %q", buf.String(), want)
+	}
+}
+
+func TestCLIQualifiesKeysWithGroupsOpenWhenAdded(t *testing.T) {
+	buf := &bytes.Buffer{}
+	h := NewHandler(WithFormat(FormatCLI), WithWriter(buf), WithCLIFields(true))
+
+	slog.New(h).With("a", 1).WithGroup("req").With("id", 2).Info("msg", "k", "v")
+
+	if want := "msg a=1 req.id=2 req.k=v\n"; buf.String() != want {
+		t.Errorf("got %q, want %q", buf.String(), want)
+	}
+}
+
+func TestCLIQuotesAmbiguousValues(t *testing.T) {
+	for _, tc := range quotingCases {
+		t.Run(tc.name, func(t *testing.T) {
+			buf := &bytes.Buffer{}
+			NewCLILogger(WithWriter(buf)).Info("msg", "k", tc.in)
+
+			if want := "• msg k=" + tc.want + "\n"; buf.String() != want {
+				t.Errorf("got %q, want %q", buf.String(), want)
+			}
+		})
+	}
+}
+
+func TestCLIKeepsMessageUnchanged(t *testing.T) {
+	buf := &bytes.Buffer{}
+	NewCLILogger(WithWriter(buf)).Info("line one\nline two")
+
+	if want := "• line one\nline two\n"; buf.String() != want {
 		t.Errorf("got %q, want %q", buf.String(), want)
 	}
 }

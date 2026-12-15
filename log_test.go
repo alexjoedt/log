@@ -371,30 +371,27 @@ func TestEnvConfiguration(t *testing.T) {
 }
 
 func TestLazyEvaluation(t *testing.T) {
-	_ = false // expensiveFunctionCalled
-	expensiveFunc := func() any {
-		// expensiveFunctionCalled = true
+	calls := 0
+	fn := func() any {
+		calls++
 		return "expensive result"
 	}
 
-	// Logger at WARN level should not call expensive function for DEBUG
-	testLogger, _ := NewTestLogger()
-	logger := &Logger{
-		slog:   testLogger.slog,
-		level:  WARN,
-		format: testLogger.format,
-		writer: testLogger.writer,
-		fields: testLogger.fields,
-		hooks:  testLogger.hooks,
-		config: testLogger.config,
+	buf := &bytes.Buffer{}
+	logger := New(WithWriter(buf), WithLevel(WARN))
+	logger.Debug("m", Lazy(fn))
+	if calls != 0 || buf.Len() != 0 {
+		t.Errorf("disabled level: calls=%d output=%q, want none", calls, buf.String())
 	}
 
-	logger.Debug("debug message", Lazy(expensiveFunc))
-
-	// The function should not be called since DEBUG is disabled
-	// Note: This test may not work as expected due to how slog handles lazy values
-	// In a real implementation, you'd need to ensure the lazy function is only called
-	// when the log level is enabled
+	logger = New(WithWriter(buf), WithLevel(DEBUG))
+	logger.Debug("m", Lazy(fn))
+	if calls != 1 {
+		t.Errorf("enabled level: calls=%d, want 1", calls)
+	}
+	if !strings.Contains(buf.String(), "expensive result") {
+		t.Errorf("expected lazy value in output, got %q", buf.String())
+	}
 }
 
 func TestMultipleWriters(t *testing.T) {
