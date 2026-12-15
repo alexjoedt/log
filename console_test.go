@@ -193,6 +193,18 @@ func TestConsoleEscapesControlCharactersInMessage(t *testing.T) {
 	}
 }
 
+func TestConsoleEscapesNonPrintableCharactersInMessage(t *testing.T) {
+	buf := &bytes.Buffer{}
+	l := newConsoleTestLogger(buf)
+
+	l.Info("a\u202eb\u2028c\td")
+	l.Info("größe ✓")
+
+	if want := "INFO  a\\u202eb\\u2028c\td\nINFO  größe ✓\n"; buf.String() != want {
+		t.Errorf("got %q, want %q", buf.String(), want)
+	}
+}
+
 const (
 	raceWorkers = 8
 	raceRecords = 100
@@ -310,7 +322,11 @@ func TestWriterPanicReleasesWriteLock(t *testing.T) {
 			l := New(WithFormat(tc.format), WithWriter(w), WithoutTimestamp())
 
 			func() {
-				defer func() { recover() }()
+				defer func() {
+					if recover() == nil {
+						t.Error("writer did not panic")
+					}
+				}()
 				l.Info("first")
 			}()
 

@@ -268,10 +268,10 @@ func needsQuoting(s string) bool {
 }
 
 func isEscapedControl(r rune) bool {
-	return r != '\t' && unicode.IsControl(r)
+	return r != '\t' && !unicode.IsPrint(r)
 }
 
-// appendEscapedMessage appends msg with control characters other than tab
+// appendEscapedMessage appends msg with non-printable characters other than tab
 // escaped like strconv.Quote does, without the surrounding quotes.
 func appendEscapedMessage(buf []byte, msg string) []byte {
 	for i := 0; i < len(msg); {
