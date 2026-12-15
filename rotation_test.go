@@ -22,7 +22,7 @@ func rotatingFile(t *testing.T, name string, perm os.FileMode) (string, *os.File
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { f.Close() })
+	t.Cleanup(func() { _ = f.Close() })
 	return path, f
 }
 
@@ -129,7 +129,7 @@ func captureStderr(t *testing.T) func() string {
 	os.Stderr = f
 	t.Cleanup(func() {
 		os.Stderr = orig
-		f.Close()
+		_ = f.Close()
 	})
 	return func() string {
 		out, err := os.ReadFile(f.Name())
@@ -145,8 +145,8 @@ func TestRotationLeavesNonRegularFilesAlone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer r.Close()
-	defer w.Close()
+	defer func() { _ = r.Close() }()
+	defer func() { _ = w.Close() }()
 
 	if got := newRotatingWriter(w, &RotationConfig{MaxSize: 1}); got != w {
 		t.Errorf("expected a pipe to be returned unwrapped, got %T", got)
@@ -164,7 +164,11 @@ func TestRotationKeepsLoggingWhenRenameFails(t *testing.T) {
 	if err := os.Chmod(dir, 0o555); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { os.Chmod(dir, 0o755) })
+	t.Cleanup(func() {
+		if err := os.Chmod(dir, 0o755); err != nil {
+			t.Error(err)
+		}
+	})
 
 	w := newRotatingWriter(f, &RotationConfig{MaxSize: 1})
 	writeChunks(t, w, 25)
@@ -240,7 +244,7 @@ func TestRotationCompressesBackups(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer gz.Close()
+	defer func() { _ = gz.Close() }()
 	zr, err := gzip.NewReader(gz)
 	if err != nil {
 		t.Fatal(err)

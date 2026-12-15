@@ -393,8 +393,8 @@ func TestIsTerminalFalseForNonTerminals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer r.Close()
-	defer w.Close()
+	defer func() { _ = r.Close() }()
+	defer func() { _ = w.Close() }()
 
 	if isTerminal(w) {
 		t.Error("pipe reported as terminal")
@@ -409,7 +409,7 @@ func TestIsTerminalTrueForCharacterDevice(t *testing.T) {
 	if err != nil {
 		t.Skipf("cannot open %s: %v", os.DevNull, err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	if !isTerminal(f) {
 		t.Error("character device not reported as terminal")

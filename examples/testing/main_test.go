@@ -96,9 +96,15 @@ func TestMultipleOrders(t *testing.T) {
 	logger, hook := log.NewTestLogger()
 
 	// Process multiple orders
-	ProcessOrder(logger.Logger, 1, true)
-	ProcessOrder(logger.Logger, 2, false)
-	ProcessOrder(logger.Logger, 3, true)
+	if err := ProcessOrder(logger.Logger, 1, true); err != nil {
+		t.Errorf("order 1: unexpected error %v", err)
+	}
+	if err := ProcessOrder(logger.Logger, 2, false); err == nil {
+		t.Error("order 2: expected an error")
+	}
+	if err := ProcessOrder(logger.Logger, 3, true); err != nil {
+		t.Errorf("order 3: unexpected error %v", err)
+	}
 
 	// Check total count
 	totalLogs := hook.Count()
