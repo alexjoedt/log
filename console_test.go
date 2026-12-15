@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func newConsoleTestLogger(buf *bytes.Buffer, opts ...Option) *Logger {
@@ -146,15 +147,6 @@ func TestConsoleQuotesErrorValues(t *testing.T) {
 	}
 }
 
-func TestConsoleQuotesKeys(t *testing.T) {
-	buf := &bytes.Buffer{}
-	newConsoleTestLogger(buf).Info("msg", "my key", "v")
-
-	if want := "INFO  msg \"my key\"=v\n"; buf.String() != want {
-		t.Errorf("got %q, want %q", buf.String(), want)
-	}
-}
-
 func TestConsoleKeyQuoting(t *testing.T) {
 	tests := []struct {
 		name string
@@ -217,20 +209,22 @@ func runWorkers(fn func(g int)) {
 	wg.Wait()
 }
 
-var endsWithIField = regexp.MustCompile(` i=\d+$`)
+var (
+	endsWithIField  = regexp.MustCompile(` i=\d+$`)
+	endsWithWIField = regexp.MustCompile(` w\.i=\d+$`)
+)
 
-func checkLines(t *testing.T, got, prefix string) []string {
+func checkLines(t *testing.T, got, prefix string, endsWith *regexp.Regexp) {
 	t.Helper()
 	lines := strings.Split(strings.TrimSuffix(got, "\n"), "\n")
 	if len(lines) != raceWorkers*raceRecords {
 		t.Fatalf("got %d lines, want %d", len(lines), raceWorkers*raceRecords)
 	}
 	for _, line := range lines {
-		if !strings.HasPrefix(line, prefix) || !endsWithIField.MatchString(line) {
+		if !strings.HasPrefix(line, prefix) || !endsWith.MatchString(line) {
 			t.Fatalf("incomplete line %q", line)
 		}
 	}
-	return lines
 }
 
 var raceFormats = []struct {
@@ -254,7 +248,7 @@ func TestConcurrentWritesAreSerialised(t *testing.T) {
 				}
 			})
 
-			checkLines(t, buf.String(), tc.prefix)
+			checkLines(t, buf.String(), tc.prefix, endsWithIField)
 		})
 	}
 }
@@ -272,7 +266,66 @@ func TestConcurrentWritesThroughDerivedLoggers(t *testing.T) {
 				}
 			})
 
-			checkLines(t, buf.String(), tc.prefix)
+			checkLines(t, buf.String(), tc.prefix, endsWithIField)
+		})
+	}
+}
+
+func TestConcurrentWritesThroughGroupedLoggers(t *testing.T) {
+	for _, tc := range raceFormats {
+		t.Run(tc.name, func(t *testing.T) {
+			buf := &bytes.Buffer{}
+			l := slog.New(NewHandler(WithFormat(tc.format), WithWriter(buf), WithoutTimestamp(), WithCLIFields(true)))
+
+			runWorkers(func(g int) {
+				child := l.WithGroup("w")
+				for i := range raceRecords {
+					child.Info("msg", "i", i)
+				}
+			})
+
+			checkLines(t, buf.String(), tc.prefix, endsWithWIField)
+		})
+	}
+}
+
+type panicOnceWriter struct {
+	buf   bytes.Buffer
+	calls int
+}
+
+func (w *panicOnceWriter) Write(p []byte) (int, error) {
+	w.calls++
+	if w.calls == 1 {
+		panic("writer failed")
+	}
+	return w.buf.Write(p)
+}
+
+func TestWriterPanicReleasesWriteLock(t *testing.T) {
+	for _, tc := range raceFormats {
+		t.Run(tc.name, func(t *testing.T) {
+			w := &panicOnceWriter{}
+			l := New(WithFormat(tc.format), WithWriter(w), WithoutTimestamp())
+
+			func() {
+				defer func() { recover() }()
+				l.Info("first")
+			}()
+
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				l.Info("second")
+			}()
+			select {
+			case <-done:
+			case <-time.After(2 * time.Second):
+				t.Fatal("logging blocked after a writer panic")
+			}
+			if !strings.Contains(w.buf.String(), "second") {
+				t.Errorf("second line missing: %q", w.buf.String())
+			}
 		})
 	}
 }
@@ -287,7 +340,7 @@ func TestConcurrentWritesToMultipleWriters(t *testing.T) {
 		}
 	})
 
-	checkLines(t, buf1.String(), "INFO  msg")
+	checkLines(t, buf1.String(), "INFO  msg", endsWithIField)
 	if buf1.String() != buf2.String() {
 		t.Error("writers diverged")
 	}

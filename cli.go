@@ -116,8 +116,8 @@ func (h *cliHandler) Handle(ctx context.Context, r slog.Record) error {
 
 	// Write
 	h.mu.Lock()
+	defer h.mu.Unlock()
 	_, err := h.writer.Write(buf)
-	h.mu.Unlock()
 	return err
 }
 
