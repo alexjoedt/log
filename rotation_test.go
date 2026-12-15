@@ -379,3 +379,49 @@ func TestRotationReopensWithoutRotatingAfterClose(t *testing.T) {
 		}
 	}
 }
+
+func TestRotationNeverRotatesStdio(t *testing.T) {
+	tests := []struct {
+		name string
+		std  **os.File
+		opts func(f *os.File) []Option
+	}{
+		{"stderr", &os.Stderr, func(*os.File) []Option { return nil }},
+		{"stdout", &os.Stdout, func(f *os.File) []Option { return []Option{WithWriter(f)} }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path, f := rotatingFile(t, "std.log", 0o644)
+			orig := *tt.std
+			*tt.std = f
+			t.Cleanup(func() { *tt.std = orig })
+
+			logger := New(append(tt.opts(f), WithFormat(FormatJSON), WithRotation(1, 1, 1, false))...)
+			msg := strings.Repeat("x", 1000)
+			const records = 1500
+			for range records {
+				logger.Info(msg)
+			}
+			if err := logger.Close(); err != nil {
+				t.Fatal(err)
+			}
+
+			if files, _ := dirSize(t, filepath.Dir(path)); files != 1 {
+				t.Errorf("expected no backup file, found %d files", files)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := bytes.Count(data, []byte("\n")); got != records {
+				t.Errorf("expected %d records in the file, got %d", records, got)
+			}
+			if _, err := f.WriteString("direct\n"); err != nil {
+				t.Errorf("file was closed by the logger: %v", err)
+			}
+			if len(data) <= 1024*1024 {
+				t.Fatalf("test wrote only %d bytes, below the rotation limit", len(data))
+			}
+		})
+	}
+}
