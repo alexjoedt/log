@@ -1197,7 +1197,6 @@ func assertSourceFile(t *testing.T, line []byte, wantSuffix string) {
 	var rec struct {
 		Source struct {
 			File string `json:"file"`
-			Line int    `json:"line"`
 		} `json:"source"`
 	}
 	if err := json.Unmarshal(line, &rec); err != nil {

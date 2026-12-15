@@ -9,7 +9,6 @@ import (
 	"runtime"
 	"runtime/debug"
 	"slices"
-	"sync"
 	"time"
 )
 
@@ -37,14 +36,8 @@ func replaceAttr(dropTime bool) func([]string, slog.Attr) slog.Attr {
 // Logger is the main logging type that wraps slog.Logger with enhanced features.
 type Logger struct {
 	slog   *slog.Logger
-	level  Level
-	format Format
-	writer io.Writer
-	fields []any
-	hooks  []Hook
 	config *Config
 	out    *output
-	mu     sync.RWMutex
 }
 
 // Config holds the configuration for a Logger.
@@ -371,16 +364,6 @@ func New(opts ...Option) *Logger {
 	// Build the handler
 	hook := buildHandler(config)
 
-	// Determine the writer for Logger struct
-	var writer io.Writer
-	if len(config.Writers) > 1 {
-		writer = &multiWriter{writers: config.Writers}
-	} else if len(config.Writers) == 1 {
-		writer = config.Writers[0]
-	} else {
-		writer = config.Writer
-	}
-
 	// Create the slog logger
 	slogLogger := slog.New(hook)
 
@@ -391,11 +374,6 @@ func New(opts ...Option) *Logger {
 
 	return &Logger{
 		slog:   slogLogger,
-		level:  config.Level(),
-		format: config.Format,
-		writer: writer,
-		fields: config.DefaultFields,
-		hooks:  config.Hooks,
 		config: config,
 		out:    hook.out,
 	}
@@ -473,28 +451,14 @@ func NewHandler(opts ...Option) slog.Handler {
 
 // Slog returns the underlying *slog.Logger for compatibility.
 func (l *Logger) Slog() *slog.Logger {
-	l.mu.RLock()
-	defer l.mu.RUnlock()
 	return l.slog
 }
 
 // WithFields creates a new logger with additional fields.
 // This follows the immutable pattern - returns a new instance.
 func (l *Logger) WithFields(args ...any) *Logger {
-	l.mu.RLock()
-	defer l.mu.RUnlock()
-
-	newFields := make([]any, len(l.fields)+len(args))
-	copy(newFields, l.fields)
-	copy(newFields[len(l.fields):], args)
-
 	return &Logger{
 		slog:   l.slog.With(args...),
-		level:  l.level,
-		format: l.format,
-		writer: l.writer,
-		fields: newFields,
-		hooks:  l.hooks,
 		config: l.config,
 		out:    l.out,
 	}
@@ -516,16 +480,11 @@ func (l *Logger) Close() error {
 // IsLevelEnabled returns true if the given level is enabled.
 // This checks against the current log level, which may be dynamic.
 func (l *Logger) IsLevelEnabled(level Level) bool {
-	l.mu.RLock()
-	defer l.mu.RUnlock()
 	return level.Level() >= l.config.leveler.Level()
 }
 
 // log is the internal logging function that handles all levels.
 func (l *Logger) log(ctx context.Context, level Level, msg string, args ...any) {
-	l.mu.RLock()
-	defer l.mu.RUnlock()
-
 	if !l.IsLevelEnabled(level) {
 		return
 	}
@@ -537,7 +496,7 @@ func (l *Logger) log(ctx context.Context, level Level, msg string, args ...any) 
 	}
 
 	// Create record
-	r := slog.NewRecord(time.Now(), level.ToSlogLevel(), msg, pcs[0])
+	r := slog.NewRecord(time.Now(), level.Level(), msg, pcs[0])
 	r.Add(args...)
 
 	// Handle the record
