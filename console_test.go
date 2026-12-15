@@ -153,6 +153,30 @@ func TestConsoleQuotesKeys(t *testing.T) {
 	}
 }
 
+func TestConsoleKeyQuoting(t *testing.T) {
+	tests := []struct {
+		name string
+		attr slog.Attr
+		want string
+	}{
+		{"space", slog.String("my key", "v"), `"my key"=v`},
+		{"equals", slog.String("a=b", "v"), `"a=b"=v`},
+		{"quote", slog.String(`say "hi"`, "v"), `"say \"hi\""=v`},
+		{"newline", slog.String("k\n", "v"), `"k\n"=v`},
+		{"empty key stays unquoted", slog.String("", "value"), `=value`},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			buf := &bytes.Buffer{}
+			newConsoleTestLogger(buf).Info("msg", tc.attr)
+
+			if want := "INFO  msg " + tc.want + "\n"; buf.String() != want {
+				t.Errorf("got %q, want %q", buf.String(), want)
+			}
+		})
+	}
+}
+
 func TestConsoleDoesNotQuoteNumbersAndBools(t *testing.T) {
 	buf := &bytes.Buffer{}
 	newConsoleTestLogger(buf).Info("msg", "n", 42, "ok", true)

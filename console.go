@@ -217,7 +217,7 @@ func appendAttr(buf []byte, a slog.Attr, groups []string, useColors bool) ([]byt
 	if useColors {
 		buf = append(buf, colorCyan...)
 	}
-	// An empty key is a Lazy attribute; it stays unquoted.
+	// An empty key (as Lazy produces) stays unquoted.
 	if key != "" && needsQuoting(key) {
 		buf = strconv.AppendQuote(buf, key)
 	} else {
