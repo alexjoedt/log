@@ -8,36 +8,21 @@ import (
 
 // getDefaultLevel returns the default log level from environment or INFO.
 func getDefaultLevel() Level {
-	if envLevel := os.Getenv("LOG_LEVEL"); envLevel != "" {
-		switch strings.ToUpper(envLevel) {
-		case "TRACE":
-			return TRACE
-		case "DEBUG":
-			return DEBUG
-		case "INFO":
-			return INFO
-		case "WARN", "WARNING":
-			return WARN
-		case "ERROR":
-			return ERROR
-		case "FATAL":
-			return FATAL
-		}
+	if l, ok := parseLevel(os.Getenv("LOG_LEVEL")); ok {
+		return l
 	}
 	return INFO
 }
 
 // getDefaultFormat returns the default format from environment or console.
 func getDefaultFormat() Format {
-	if envFormat := os.Getenv("LOG_FORMAT"); envFormat != "" {
-		switch strings.ToLower(envFormat) {
-		case "json":
-			return FormatJSON
-		case "text":
-			return FormatText
-		case "console":
-			return FormatConsole
-		}
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("LOG_FORMAT"))) {
+	case "json":
+		return FormatJSON
+	case "text":
+		return FormatText
+	case "cli":
+		return FormatCLI
 	}
 	return FormatConsole
 }
@@ -64,10 +49,12 @@ func getEnvInt(key string, defaultValue int) int {
 
 // FromEnv creates a logger with configuration from environment variables.
 // Supported environment variables:
-//   - LOG_LEVEL: trace, debug, info, warn, error, fatal (default: info)
-//   - LOG_FORMAT: json, text, console (default: console)
+//   - LOG_LEVEL: any spelling accepted by ParseLogLevel, such as trace, debug,
+//     info, warn, error, fatal (default: info)
+//   - LOG_FORMAT: json, text, console, cli (default: console)
 //   - LOG_CALLER: true/false - enable caller info (default: false)
 //   - LOG_CALLER_SKIP: number - adjust caller depth (default: 2)
+//   - LOG_TIMESTAMP_FORMAT: time layout for timestamps (default: RFC3339)
 func FromEnv() *Logger {
 	var opts []Option
 

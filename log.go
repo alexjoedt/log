@@ -325,22 +325,28 @@ func FromContext(ctx context.Context) *Logger {
 //
 // If the input doesn't match any recognized level, it returns ERROR as the default.
 func ParseLogLevel(levelStr string) Level {
-	normalized := strings.ToLower(strings.TrimSpace(levelStr))
+	if l, ok := parseLevel(levelStr); ok {
+		return l
+	}
+	return ERROR
+}
 
-	switch normalized {
+// parseLevel is the spelling table shared by ParseLogLevel and LOG_LEVEL.
+func parseLevel(s string) (Level, bool) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
 	case "trace", "trc":
-		return TRACE
+		return TRACE, true
 	case "debug", "dbg":
-		return DEBUG
+		return DEBUG, true
 	case "info", "inf":
-		return INFO
+		return INFO, true
 	case "warning", "warn":
-		return WARN
+		return WARN, true
 	case "error", "err":
-		return ERROR
+		return ERROR, true
 	case "fatal", "fat", "fatl", "ftl":
-		return FATAL
+		return FATAL, true
 	default:
-		return ERROR
+		return 0, false
 	}
 }

@@ -1285,3 +1285,54 @@ func TestStdHandlersLevelNamesWithoutTimestamp(t *testing.T) {
 		})
 	}
 }
+
+func TestGetDefaultLevelFromEnv(t *testing.T) {
+	tests := []struct {
+		env  string
+		want Level
+	}{
+		{"err", ERROR},
+		{" Debug ", DEBUG},
+		{"ftl", FATAL},
+		{"trc", TRACE},
+		{"warning", WARN},
+		{"nonsense", INFO},
+		{"", INFO},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.env, func(t *testing.T) {
+			t.Setenv("LOG_LEVEL", tt.env)
+			if got := getDefaultLevel(); got != tt.want {
+				t.Errorf("LOG_LEVEL=%q: got %v, want %v", tt.env, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestGetDefaultFormatFromEnv(t *testing.T) {
+	tests := []struct {
+		env  string
+		want Format
+	}{
+		{"cli", FormatCLI},
+		{" JSON ", FormatJSON},
+		{"nonsense", FormatConsole},
+		{"", FormatConsole},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.env, func(t *testing.T) {
+			t.Setenv("LOG_FORMAT", tt.env)
+			if got := getDefaultFormat(); got != tt.want {
+				t.Errorf("LOG_FORMAT=%q: got %v, want %v", tt.env, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestParseLogLevelUnknownIsError(t *testing.T) {
+	if got := ParseLogLevel("nonsense"); got != ERROR {
+		t.Errorf("ParseLogLevel(nonsense) = %v, want ERROR", got)
+	}
+}
