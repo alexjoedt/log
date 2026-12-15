@@ -50,7 +50,7 @@ type Config struct {
 	ShowCaller       bool
 	CallerSkip       int
 	DefaultFields    []any
-	EnableStackTrace Level // Show stack trace for this level and above
+	EnableStackTrace Level // Level for WithStackTrace; has no effect unless set through WithStackTrace
 	stackTrace       bool  // set by WithStackTrace; EnableStackTrace's zero value is INFO
 
 	// Rotation settings
@@ -338,7 +338,7 @@ func buildHandler(config *Config) *hookHandler {
 		hooks:      config.Hooks,
 		out:        out,
 		stackTrace: config.stackTrace,
-		stackLevel: config.EnableStackTrace.ToSlogLevel(),
+		stackLevel: config.EnableStackTrace.Level(),
 	}
 }
 
