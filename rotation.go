@@ -37,11 +37,13 @@ type rotatingWriter struct {
 }
 
 // newRotatingWriter wraps w in a rotating writer. Only regular files can be
-// renamed and reopened by path, so anything else (stderr, pipes, devices,
-// non-file writers) is returned unchanged.
+// renamed and reopened by path, so anything else (pipes, devices, non-file
+// writers) is returned unchanged. So are os.Stdout and os.Stderr, even when
+// redirected to a regular file: rotating would close the process's own
+// standard stream.
 func newRotatingWriter(w io.Writer, config *RotationConfig) io.Writer {
 	file, ok := w.(*os.File)
-	if !ok {
+	if !ok || file == os.Stdout || file == os.Stderr {
 		return w
 	}
 	info, err := file.Stat()

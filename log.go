@@ -241,7 +241,9 @@ func Writer(level Level) io.Writer {
 type LazyFunc func() any
 
 // Lazy creates a lazy-evaluated value for expensive operations.
-// The function is only called if the log level is enabled.
+// The function is only called if the log level is enabled. With hooks
+// registered, a Lazy that is not inside a slog.Group runs once for the hooks
+// and once more for the output of each record.
 // When the value is passed to WithFields, WithDefaultFields or slog's With
 // instead, it is evaluated once, when the derived logger is created, and the
 // result is reused for every record.
