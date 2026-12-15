@@ -12,12 +12,25 @@ import (
 	"time"
 )
 
-// removeTimeAttr is a ReplaceAttr function that removes the time attribute from log records.
-func removeTimeAttr(groups []string, a slog.Attr) slog.Attr {
-	if a.Key == slog.TimeKey && len(groups) == 0 {
-		return slog.Attr{}
+// replaceAttr returns a ReplaceAttr function that names the TRACE and FATAL
+// levels and, when dropTime is set, removes the time attribute.
+func replaceAttr(dropTime bool) func([]string, slog.Attr) slog.Attr {
+	return func(groups []string, a slog.Attr) slog.Attr {
+		if len(groups) > 0 {
+			return a
+		}
+		switch a.Key {
+		case slog.TimeKey:
+			if dropTime {
+				return slog.Attr{}
+			}
+		case slog.LevelKey:
+			if l, ok := a.Value.Any().(slog.Level); ok && (Level(l) == TRACE || Level(l) == FATAL) {
+				a.Value = slog.StringValue(Level(l).String())
+			}
+		}
+		return a
 	}
-	return a
 }
 
 // Logger is the main logging type that wraps slog.Logger with enhanced features.
@@ -297,20 +310,16 @@ func buildHandler(config *Config) *hookHandler {
 	switch config.Format {
 	case FormatJSON:
 		opts := &slog.HandlerOptions{
-			Level:     config.leveler,
-			AddSource: config.ShowCaller,
-		}
-		if config.DisableTimestamp {
-			opts.ReplaceAttr = removeTimeAttr
+			Level:       config.leveler,
+			AddSource:   config.ShowCaller,
+			ReplaceAttr: replaceAttr(config.DisableTimestamp),
 		}
 		handler = slog.NewJSONHandler(writer, opts)
 	case FormatText:
 		opts := &slog.HandlerOptions{
-			Level:     config.leveler,
-			AddSource: config.ShowCaller,
-		}
-		if config.DisableTimestamp {
-			opts.ReplaceAttr = removeTimeAttr
+			Level:       config.leveler,
+			AddSource:   config.ShowCaller,
+			ReplaceAttr: replaceAttr(config.DisableTimestamp),
 		}
 		handler = slog.NewTextHandler(writer, opts)
 	case FormatConsole:
