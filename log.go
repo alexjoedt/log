@@ -242,8 +242,12 @@ type LazyFunc func() any
 
 // Lazy creates a lazy-evaluated value for expensive operations.
 // The function is only called if the log level is enabled.
-// The attribute has an empty key, so it prints as =value; use
-// slog.Any("key", log.Lazy(fn).Value) to give it a name.
+// When the value is passed to WithFields, WithDefaultFields or slog's With
+// instead, it is evaluated once, when the derived logger is created, and the
+// result is reused for every record.
+// The attribute has an empty key, so the console, CLI and text formats
+// print it as =value; use slog.Any("key", log.Lazy(fn).Value) to give it a
+// name.
 func Lazy(fn LazyFunc) slog.Attr {
 	return slog.Any("", &lazyValue{fn: fn})
 }
