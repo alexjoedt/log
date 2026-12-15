@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -25,12 +26,12 @@ const (
 
 // consoleHandler is a custom slog.Handler for beautiful console output.
 type consoleHandler struct {
-	writer    io.Writer
-	leveler   slog.Leveler
-	useColors bool
-	config    *Config
-	attrs     []slog.Attr
-	groups    []string
+	writer       io.Writer
+	leveler      slog.Leveler
+	useColors    bool
+	config       *Config
+	preformatted []byte
+	groups       []string
 }
 
 // newConsoleHandler creates a new console handler.
@@ -40,7 +41,6 @@ func newConsoleHandler(w io.Writer, config *Config) *consoleHandler {
 		leveler:   config.leveler,
 		useColors: isTerminal(w),
 		config:    config,
-		attrs:     []slog.Attr{},
 		groups:    []string{},
 	}
 }
@@ -113,9 +113,9 @@ func (h *consoleHandler) Handle(_ context.Context, r slog.Record) error {
 	buf = append(buf, r.Message...)
 
 	// Attributes
+	buf = append(buf, h.preformatted...)
 	r.Attrs(func(a slog.Attr) bool {
-		buf = append(buf, ' ')
-		buf = h.appendAttr(buf, a)
+		buf = appendSpaced(buf, a, h.groups, h.useColors)
 		return true
 	})
 
@@ -162,43 +162,65 @@ func (h *consoleHandler) formatLevel(level Level) string {
 	return fmt.Sprintf("%s", levelStr)
 }
 
-// appendAttr appends a formatted attribute to the buffer.
-func (h *consoleHandler) appendAttr(buf []byte, a slog.Attr) []byte {
-	// Handle groups
-	if a.Value.Kind() == slog.KindGroup {
-		attrs := a.Value.Group()
-		if a.Key != "" {
-			buf = append(buf, a.Key...)
-			buf = append(buf, '=')
-		}
-		buf = append(buf, '{')
-		for i, attr := range attrs {
-			if i > 0 {
-				buf = append(buf, ' ')
-			}
-			buf = h.appendAttr(buf, attr)
-		}
-		buf = append(buf, '}')
-		return buf
+// appendSpaced appends a preceded by a space, or nothing if a renders nothing.
+func appendSpaced(buf []byte, a slog.Attr, groups []string, useColors bool) []byte {
+	pre := len(buf)
+	buf = append(buf, ' ')
+	buf, wrote := appendAttr(buf, a, groups, useColors)
+	if !wrote {
+		buf = buf[:pre]
 	}
-
-	// Key
-	if h.useColors {
-		buf = append(buf, colorCyan...)
-	}
-	buf = append(buf, a.Key...)
-	if h.useColors {
-		buf = append(buf, colorReset...)
-	}
-	buf = append(buf, '=')
-
-	// Value
-	buf = h.appendValue(buf, a.Value)
 	return buf
 }
 
-// appendValue appends a formatted value to the buffer.
-func (h *consoleHandler) appendValue(buf []byte, v slog.Value) []byte {
+// appendAttr appends a single slog.Attr as key=value to buf. Group values
+// are flattened to dotted keys. groups is the current group prefix stack.
+// It returns the updated buffer and whether any content was written.
+// Callers must add a separator (space) only when this returns true.
+func appendAttr(buf []byte, a slog.Attr, groups []string, useColors bool) ([]byte, bool) {
+	a.Value = a.Value.Resolve()
+	if a.Equal(slog.Attr{}) {
+		return buf, false
+	}
+
+	if a.Value.Kind() == slog.KindGroup {
+		newGroups := groups
+		if a.Key != "" {
+			newGroups = append(groups[:len(groups):len(groups)], a.Key)
+		}
+		n := len(buf)
+		for _, ga := range a.Value.Group() {
+			attrStart := len(buf)
+			if len(buf) > n {
+				buf = append(buf, ' ')
+			}
+			var wrote bool
+			buf, wrote = appendAttr(buf, ga, newGroups, useColors)
+			if !wrote {
+				buf = buf[:attrStart]
+			}
+		}
+		return buf, len(buf) > n
+	}
+
+	key := a.Key
+	if len(groups) > 0 {
+		key = strings.Join(groups, ".") + "." + key
+	}
+
+	if useColors {
+		buf = append(buf, colorCyan...)
+	}
+	buf = append(buf, key...)
+	if useColors {
+		buf = append(buf, colorReset...)
+	}
+	buf = append(buf, '=')
+	return appendValue(buf, a.Value), true
+}
+
+// appendValue formats a slog.Value into buf.
+func appendValue(buf []byte, v slog.Value) []byte {
 	switch v.Kind() {
 	case slog.KindString:
 		return append(buf, v.String()...)
@@ -221,17 +243,18 @@ func (h *consoleHandler) appendValue(buf []byte, v slog.Value) []byte {
 
 // WithAttrs returns a new handler with additional attributes.
 func (h *consoleHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
-	newAttrs := make([]slog.Attr, len(h.attrs)+len(attrs))
-	copy(newAttrs, h.attrs)
-	copy(newAttrs[len(h.attrs):], attrs)
+	pre := append([]byte(nil), h.preformatted...)
+	for _, a := range attrs {
+		pre = appendSpaced(pre, a, h.groups, h.useColors)
+	}
 
 	return &consoleHandler{
-		writer:    h.writer,
-		leveler:   h.leveler,
-		useColors: h.useColors,
-		config:    h.config,
-		attrs:     newAttrs,
-		groups:    h.groups,
+		writer:       h.writer,
+		leveler:      h.leveler,
+		useColors:    h.useColors,
+		config:       h.config,
+		preformatted: pre,
+		groups:       h.groups,
 	}
 }
 
@@ -246,12 +269,12 @@ func (h *consoleHandler) WithGroup(name string) slog.Handler {
 	newGroups[len(h.groups)] = name
 
 	return &consoleHandler{
-		writer:    h.writer,
-		leveler:   h.leveler,
-		useColors: h.useColors,
-		config:    h.config,
-		attrs:     h.attrs,
-		groups:    newGroups,
+		writer:       h.writer,
+		leveler:      h.leveler,
+		useColors:    h.useColors,
+		config:       h.config,
+		preformatted: h.preformatted,
+		groups:       newGroups,
 	}
 }
 
