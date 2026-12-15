@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"errors"
 	"log/slog"
+	"regexp"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -195,5 +197,98 @@ func TestConsoleEscapesControlCharactersInMessage(t *testing.T) {
 
 	if want := "INFO  line one\\nline two\\x1b[2J\nINFO  a\tb\n"; buf.String() != want {
 		t.Errorf("got %q, want %q", buf.String(), want)
+	}
+}
+
+const (
+	raceWorkers = 8
+	raceRecords = 100
+)
+
+func runWorkers(fn func(g int)) {
+	var wg sync.WaitGroup
+	for g := range raceWorkers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			fn(g)
+		}()
+	}
+	wg.Wait()
+}
+
+var endsWithIField = regexp.MustCompile(` i=\d+$`)
+
+func checkLines(t *testing.T, got, prefix string) []string {
+	t.Helper()
+	lines := strings.Split(strings.TrimSuffix(got, "\n"), "\n")
+	if len(lines) != raceWorkers*raceRecords {
+		t.Fatalf("got %d lines, want %d", len(lines), raceWorkers*raceRecords)
+	}
+	for _, line := range lines {
+		if !strings.HasPrefix(line, prefix) || !endsWithIField.MatchString(line) {
+			t.Fatalf("incomplete line %q", line)
+		}
+	}
+	return lines
+}
+
+var raceFormats = []struct {
+	name   string
+	format Format
+	prefix string
+}{
+	{"console", FormatConsole, "INFO  msg"},
+	{"cli", FormatCLI, "msg"},
+}
+
+func TestConcurrentWritesAreSerialised(t *testing.T) {
+	for _, tc := range raceFormats {
+		t.Run(tc.name, func(t *testing.T) {
+			buf := &bytes.Buffer{}
+			l := New(WithFormat(tc.format), WithWriter(buf), WithoutTimestamp(), WithCLIFields(true))
+
+			runWorkers(func(g int) {
+				for i := range raceRecords {
+					l.Info("msg", "g", g, "i", i)
+				}
+			})
+
+			checkLines(t, buf.String(), tc.prefix)
+		})
+	}
+}
+
+func TestConcurrentWritesThroughDerivedLoggers(t *testing.T) {
+	for _, tc := range raceFormats {
+		t.Run(tc.name, func(t *testing.T) {
+			buf := &bytes.Buffer{}
+			l := New(WithFormat(tc.format), WithWriter(buf), WithoutTimestamp(), WithCLIFields(true))
+
+			runWorkers(func(g int) {
+				child := l.WithFields("worker", g)
+				for i := range raceRecords {
+					child.Info("msg", "g", g, "i", i)
+				}
+			})
+
+			checkLines(t, buf.String(), tc.prefix)
+		})
+	}
+}
+
+func TestConcurrentWritesToMultipleWriters(t *testing.T) {
+	buf1, buf2 := &bytes.Buffer{}, &bytes.Buffer{}
+	l := New(WithFormat(FormatConsole), WithWriters(buf1, buf2), WithoutTimestamp())
+
+	runWorkers(func(g int) {
+		for i := range raceRecords {
+			l.Info("msg", "g", g, "i", i)
+		}
+	})
+
+	checkLines(t, buf1.String(), "INFO  msg")
+	if buf1.String() != buf2.String() {
+		t.Error("writers diverged")
 	}
 }

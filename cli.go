@@ -5,6 +5,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"sync"
 )
 
 // CLI symbols for different log levels
@@ -46,6 +47,7 @@ func withCLIStyle(style cliStyle) context.Context {
 // useFields is true (controlled via WithCLIFields).
 type cliHandler struct {
 	writer       io.Writer
+	mu           *sync.Mutex
 	leveler      slog.Leveler
 	useColors    bool
 	useSymbols   bool
@@ -59,6 +61,7 @@ type cliHandler struct {
 func newCLIHandler(w io.Writer, config *Config) *cliHandler {
 	return &cliHandler{
 		writer:     w,
+		mu:         &sync.Mutex{},
 		leveler:    config.leveler,
 		useColors:  isTerminal(w),
 		useSymbols: config.CLISymbols,
@@ -112,7 +115,9 @@ func (h *cliHandler) Handle(ctx context.Context, r slog.Record) error {
 	buf = append(buf, '\n')
 
 	// Write
+	h.mu.Lock()
 	_, err := h.writer.Write(buf)
+	h.mu.Unlock()
 	return err
 }
 
@@ -165,6 +170,7 @@ func (h *cliHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
 
 	return &cliHandler{
 		writer:       h.writer,
+		mu:           h.mu,
 		leveler:      h.leveler,
 		useColors:    h.useColors,
 		useSymbols:   h.useSymbols,
@@ -187,6 +193,7 @@ func (h *cliHandler) WithGroup(name string) slog.Handler {
 
 	return &cliHandler{
 		writer:       h.writer,
+		mu:           h.mu,
 		leveler:      h.leveler,
 		useColors:    h.useColors,
 		useSymbols:   h.useSymbols,

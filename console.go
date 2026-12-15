@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -29,6 +30,7 @@ const (
 // consoleHandler is a custom slog.Handler for beautiful console output.
 type consoleHandler struct {
 	writer       io.Writer
+	mu           *sync.Mutex
 	leveler      slog.Leveler
 	useColors    bool
 	config       *Config
@@ -40,6 +42,7 @@ type consoleHandler struct {
 func newConsoleHandler(w io.Writer, config *Config) *consoleHandler {
 	return &consoleHandler{
 		writer:    w,
+		mu:        &sync.Mutex{},
 		leveler:   config.leveler,
 		useColors: isTerminal(w),
 		config:    config,
@@ -129,7 +132,9 @@ func (h *consoleHandler) Handle(_ context.Context, r slog.Record) error {
 	buf = append(buf, '\n')
 
 	// Write
+	h.mu.Lock()
 	_, err := h.writer.Write(buf)
+	h.mu.Unlock()
 	return err
 }
 
@@ -301,6 +306,7 @@ func (h *consoleHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
 
 	return &consoleHandler{
 		writer:       h.writer,
+		mu:           h.mu,
 		leveler:      h.leveler,
 		useColors:    h.useColors,
 		config:       h.config,
@@ -321,6 +327,7 @@ func (h *consoleHandler) WithGroup(name string) slog.Handler {
 
 	return &consoleHandler{
 		writer:       h.writer,
+		mu:           h.mu,
 		leveler:      h.leveler,
 		useColors:    h.useColors,
 		config:       h.config,
