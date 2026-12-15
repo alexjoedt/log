@@ -670,15 +670,35 @@ func (h *hookHandler) handleAndFlush(ctx context.Context, r slog.Record) error {
 
 // addField appends a to the entry, qualifying its key with the open groups.
 func (h *hookHandler) addField(entry *Entry, a slog.Attr) {
-	entry.Fields = append(entry.Fields, h.prefix+a.Key, a.Value.Any())
+	v := a.Value.Any()
+	if _, ok := v.(*lazyValue); ok {
+		v = a.Value.Resolve().Any()
+	}
+	entry.Fields = append(entry.Fields, h.prefix+a.Key, v)
 	if a.Key == "error" {
-		if err, ok := a.Value.Any().(error); ok {
+		if err, ok := v.(error); ok {
 			entry.Error = err
 		}
 	}
 }
 
+// resolveLazy returns attrs with Lazy values resolved, so that neither the hook
+// fields nor the wrapped handler evaluates them again. attrs is not modified.
+func resolveLazy(attrs []slog.Attr) []slog.Attr {
+	out := attrs
+	for i, a := range attrs {
+		if _, ok := a.Value.Any().(*lazyValue); ok {
+			if &out[0] == &attrs[0] {
+				out = slices.Clone(attrs)
+			}
+			out[i].Value = a.Value.Resolve()
+		}
+	}
+	return out
+}
+
 func (h *hookHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	attrs = resolveLazy(attrs)
 	entry := &Entry{Fields: slices.Clip(h.fields), Error: h.err}
 	for _, a := range attrs {
 		h.addField(entry, a)

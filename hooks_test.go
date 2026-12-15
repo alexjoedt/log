@@ -85,3 +85,115 @@ func TestHookEntryErrorFromLoggerFields(t *testing.T) {
 		t.Errorf("got Entry.Error %v, want %v", got, cause)
 	}
 }
+
+func TestHookEntryResolvesLazyFields(t *testing.T) {
+	var got *Entry
+	logger := New(WithWriter(&bytes.Buffer{}), WithHook(func(e *Entry) error {
+		got = e
+		return nil
+	}))
+	cause := errors.New("boom")
+
+	logger.Error("failed",
+		slog.Any("n", Lazy(func() any { return 7 }).Value),
+		slog.Any("error", Lazy(func() any { return cause }).Value),
+	)
+
+	want := []any{"n", int64(7), "error", cause}
+	if !slices.Equal(got.Fields, want) {
+		t.Errorf("got fields %v, want %v", got.Fields, want)
+	}
+	if got.Error != cause {
+		t.Errorf("got Entry.Error %v, want %v", got.Error, cause)
+	}
+}
+
+type testValuer struct{}
+
+func (testValuer) LogValue() slog.Value { return slog.StringValue("resolved") }
+
+func TestHookEntryKeepsOtherLogValuersUnresolved(t *testing.T) {
+	var got []any
+	logger := New(WithWriter(&bytes.Buffer{}), WithHook(func(e *Entry) error {
+		got = e.Fields
+		return nil
+	}))
+
+	logger.Info("msg", "v", testValuer{})
+
+	if _, ok := got[1].(testValuer); !ok {
+		t.Errorf("expected the hook to see the testValuer itself, got %T", got[1])
+	}
+}
+
+func TestLazyRunsOnceForHooksAndOnceForOutput(t *testing.T) {
+	calls := 0
+	logger := New(WithWriter(&bytes.Buffer{}), WithHook(func(*Entry) error { return nil }))
+
+	logger.Info("msg", slog.Any("k", Lazy(func() any { calls++; return 1 }).Value))
+
+	if calls != 2 {
+		t.Errorf("got %d calls, want 2", calls)
+	}
+}
+
+func TestLazyInDerivedLoggerRunsOnce(t *testing.T) {
+	hook := WithHook(func(*Entry) error { return nil })
+	tests := []struct {
+		name string
+		log  func(fn LazyFunc)
+	}{
+		{"WithFields", func(fn LazyFunc) {
+			l := New(WithWriter(&bytes.Buffer{})).WithFields(slog.Any("k", Lazy(fn).Value))
+			l.Info("one")
+			l.Info("two")
+		}},
+		{"WithFields with hook", func(fn LazyFunc) {
+			l := New(WithWriter(&bytes.Buffer{}), hook).WithFields(slog.Any("k", Lazy(fn).Value))
+			l.Info("one")
+			l.Info("two")
+		}},
+		{"WithDefaultFields", func(fn LazyFunc) {
+			l := New(WithWriter(&bytes.Buffer{}), WithDefaultFields(slog.Any("k", Lazy(fn).Value)))
+			l.Info("one")
+			l.Info("two")
+		}},
+		{"WithDefaultFields with hook", func(fn LazyFunc) {
+			l := New(WithWriter(&bytes.Buffer{}), hook, WithDefaultFields(slog.Any("k", Lazy(fn).Value)))
+			l.Info("one")
+			l.Info("two")
+		}},
+		{"slog With", func(fn LazyFunc) {
+			l := slog.New(NewHandler(WithWriter(&bytes.Buffer{}))).With(slog.Any("k", Lazy(fn).Value))
+			l.Info("one")
+			l.Info("two")
+		}},
+		{"slog With and hook", func(fn LazyFunc) {
+			l := slog.New(NewHandler(WithWriter(&bytes.Buffer{}), hook)).With(slog.Any("k", Lazy(fn).Value))
+			l.Info("one")
+			l.Info("two")
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := 0
+			tt.log(func() any { calls++; return 1 })
+			if calls != 1 {
+				t.Errorf("got %d calls, want 1", calls)
+			}
+		})
+	}
+}
+
+func TestResolveLazyLeavesTheCallersSliceAlone(t *testing.T) {
+	attrs := []slog.Attr{slog.Int("a", 1), slog.Any("k", Lazy(func() any { return 2 }).Value)}
+
+	got := resolveLazy(attrs)
+
+	if _, ok := attrs[1].Value.Any().(*lazyValue); !ok {
+		t.Errorf("caller's slice was modified: %v", attrs[1].Value)
+	}
+	if v := got[1].Value.Any(); v != int64(2) {
+		t.Errorf("got %v (%T), want int64(2)", v, v)
+	}
+}
