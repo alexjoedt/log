@@ -82,7 +82,8 @@ type RotationConfig struct {
 	Compress   bool // Whether to compress rotated files
 }
 
-// SamplingConfig holds sampling settings.
+// SamplingConfig holds sampling settings. Records at ERROR or above are always
+// written and do not count; negative values behave as 0.
 type SamplingConfig struct {
 	First      int // Log first N messages
 	Thereafter int // Then log every Nth message
@@ -199,7 +200,9 @@ func WithRotation(maxSize, maxBackups, maxAge int, compress bool) Option {
 	}
 }
 
-// WithSampling configures log sampling.
+// WithSampling configures log sampling of records below ERROR: the first
+// `first` are written, then every `thereafter`-th (none if 0). Records at ERROR
+// or above are always written and do not count. Hooks see every record.
 func WithSampling(first, thereafter int) Option {
 	return func(c *Config) {
 		c.Sampling = &SamplingConfig{
@@ -234,6 +237,7 @@ func WithHook(hook Hook) Option {
 type output struct {
 	buffer   *bufferedWriter // nil without WithBuffer
 	rotation *rotatingWriter // nil without WithRotation on a regular file
+	sampler  *sampler        // nil without WithSampling
 }
 
 // Close flushes and stops the buffer, then closes the rotating writer, so
@@ -258,10 +262,13 @@ func (o *output) Flush() error {
 }
 
 // buildHandler constructs a fully-configured slog.Handler from Config.
-// It applies writer wrappers (rotation, sampling, buffering), creates the
+// It applies writer wrappers (rotation, buffering), creates the
 // appropriate handler based on Format, and applies hook wrappers if configured.
 func buildHandler(config *Config) *hookHandler {
 	out := &output{}
+	if config.Sampling != nil {
+		out.sampler = newSampler(config.Sampling)
+	}
 
 	// Determine the writer
 	var writer io.Writer
@@ -277,11 +284,6 @@ func buildHandler(config *Config) *hookHandler {
 	if config.Rotation != nil {
 		writer = newRotatingWriter(writer, config.Rotation)
 		out.rotation, _ = writer.(*rotatingWriter)
-	}
-
-	// Apply sampling if configured
-	if config.Sampling != nil {
-		writer = newSamplingWriter(writer, config.Sampling)
 	}
 
 	// Apply buffering if configured
@@ -684,9 +686,12 @@ func (h *hookHandler) Handle(ctx context.Context, r slog.Record) error {
 	return h.handleAndFlush(ctx, r)
 }
 
-// handleAndFlush passes r to the wrapped handler and flushes the buffer when
-// r is at ERROR or above.
+// handleAndFlush passes r to the wrapped handler, unless sampling drops it, and
+// flushes the buffer when r is at ERROR or above.
 func (h *hookHandler) handleAndFlush(ctx context.Context, r slog.Record) error {
+	if h.out.sampler != nil && r.Level < slog.LevelError && !h.out.sampler.allow() {
+		return nil
+	}
 	err := h.handler.Handle(ctx, r)
 	if r.Level >= slog.LevelError {
 		err = errors.Join(err, h.out.Flush())
