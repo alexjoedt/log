@@ -2,11 +2,15 @@ package log
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func decodeLines(t *testing.T, buf *bytes.Buffer) []map[string]any {
@@ -80,4 +84,24 @@ func TestStackTraceReachesHooks(t *testing.T) {
 	if !slices.Contains(fields, any("stacktrace")) {
 		t.Errorf("hook fields lack stacktrace: %v", fields)
 	}
+}
+
+func TestStackTraceDoesNotMutateCallersRecord(t *testing.T) {
+	h := NewHandler(WithWriter(io.Discard), WithStackTrace(ERROR))
+
+	r := slog.NewRecord(time.Now(), slog.LevelError, "boom", 0)
+	for i := range 8 {
+		r.AddAttrs(slog.Int("k"+strconv.Itoa(i), i))
+	}
+	if err := h.Handle(context.Background(), r); err != nil {
+		t.Fatalf("Handle: %v", err)
+	}
+
+	r.AddAttrs(slog.String("later", "x"))
+	r.Attrs(func(a slog.Attr) bool {
+		if a.Key == "!BUG" {
+			t.Errorf("caller's record was modified by Handle: %v", a)
+		}
+		return true
+	})
 }
