@@ -38,25 +38,22 @@ func main() {
 	defer ticker.Stop()
 
 	count := 0
-	for {
-		select {
-		case <-ticker.C:
-			count++
+	for range ticker.C {
+		count++
 
-			// These debug messages only appear when level is DEBUG
-			log.Debug("debug message", "count", count, "timestamp", time.Now().Unix())
+		// These debug messages only appear when level is DEBUG
+		log.Debug("debug message", "count", count, "timestamp", time.Now().Unix())
 
-			// Info messages always appear (since we start at INFO)
-			log.Info("processing request", "count", count)
+		// Info messages always appear (since we start at INFO)
+		log.Info("processing request", "count", count)
 
-			if count%5 == 0 {
-				log.Warn("periodic health check", "status", "ok")
-			}
+		if count%5 == 0 {
+			log.Warn("periodic health check", "status", "ok")
+		}
 
-			if count >= 20 {
-				log.Info("shutting down after 20 iterations")
-				return
-			}
+		if count >= 20 {
+			log.Info("shutting down after 20 iterations")
+			return
 		}
 	}
 }

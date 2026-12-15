@@ -151,7 +151,9 @@ func WithWriters(writers ...io.Writer) Option {
 	}
 }
 
-// WithTimestampFormat sets the timestamp format.
+// WithTimestampFormat sets the Go time layout for timestamps, such as
+// time.RFC3339Nano. Only the console format uses it. The JSON and text formats
+// use slog's own time format, and the CLI format prints no timestamp.
 func WithTimestampFormat(format string) Option {
 	return func(c *Config) {
 		c.TimestampFormat = format

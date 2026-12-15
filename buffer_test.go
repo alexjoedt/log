@@ -257,7 +257,7 @@ func TestCloseLeavesCallerFileOpen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { f.Close() })
+	t.Cleanup(func() { _ = f.Close() })
 
 	logger := New(WithWriter(f), WithBuffer(8192, 0))
 	logger.Info("hello")
@@ -336,7 +336,7 @@ func TestCloseThroughSlogHandler(t *testing.T) {
 func TestBufferFlushesOnInterval(t *testing.T) {
 	buf := &syncBuffer{}
 	logger := New(WithWriter(buf), WithBuffer(8192, 10*time.Millisecond))
-	t.Cleanup(func() { logger.Close() })
+	t.Cleanup(func() { _ = logger.Close() })
 
 	logger.Info("tick")
 

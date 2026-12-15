@@ -4,20 +4,20 @@
 [![Go Report Card](https://goreportcard.com/badge/github.com/alexjoedt/log)](https://goreportcard.com/report/github.com/alexjoedt/log)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-A production-ready logging package for Go that wraps `slog` (Go 1.21+) with enhanced features and a developer-friendly API.
+A production-ready logging package for Go that wraps `log/slog` with enhanced features and a developer-friendly API.
 
 ## Features
 
 ✨ **Beautiful Console Output** - Auto-detects TTY with color-coded log levels  
-📊 **Multiple Formats** - Console, JSON, and Text formats  
+📊 **Multiple Formats** - Console, JSON, Text, and CLI formats  
 🎯 **Six Log Levels** - TRACE, DEBUG, INFO, WARN, ERROR, FATAL  
 🔧 **Functional Options API** - Intuitive configuration with option functions  
-🔄 **Log Rotation** - Automatic rotation by size, age, and backup count  
+🔄 **Log Rotation** - Rotate at a size limit and keep backups by count and age  
 📦 **Buffered Writing** - Configurable buffering with auto-flush  
 🎣 **Hooks System** - Pre-log hooks for integration (Sentry, metrics, etc.)  
 🎲 **Sampling** - Control log volume with smart sampling  
 🧪 **Testing Support** - Built-in test logger with capture hooks  
-🚀 **High Performance** - Minimal overhead over raw slog  
+🚀 **Low Cost per Call** - Records below the log level are dropped before they are formatted  
 🔌 **Context Integration** - First-class context.Context support  
 🌍 **Environment Config** - Configure via environment variables  
 🔥 **Dynamic Log Levels** - Change levels at runtime without restart (slog.Leveler support)  
@@ -28,20 +28,24 @@ A production-ready logging package for Go that wraps `slog` (Go 1.21+) with enha
 go get github.com/alexjoedt/log
 ```
 
-Requires Go 1.23 or later.
+Requires Go 1.26 or later.
 
 ## Quick Start
 
 ```go
 package main
 
-import "github.com/alexjoedt/log"
+import (
+    "errors"
+
+    "github.com/alexjoedt/log"
+)
 
 func main() {
     // Use package-level functions with sensible defaults
     log.Info("application started")
     log.Debug("processing", "count", 42)
-    log.Error("something failed", "error", err)
+    log.Error("something failed", "error", errors.New("disk full"))
 }
 ```
 
@@ -165,20 +169,23 @@ var _ slog.Leveler = log.Level(0)
 
 #### Console Format (default)
 
-Human-readable format with color-coded levels (when TTY detected):
+Human-readable format with the level padded to five characters. Color-coded levels appear only when the writer is a terminal:
 
 ```
-2024-10-03T10:15:30Z [INFO] application started service=api version=1.0
-2024-10-03T10:15:31Z [ERROR] database connection failed error="connection timeout"
+2024-10-03T10:15:30Z INFO  application started service=api version=1.0
+2024-10-03T10:15:31Z ERROR database connection failed service=api version=1.0 error="connection timeout"
+2024-10-03T10:15:32Z WARN  slow query service=api version=1.0 query="SELECT * FROM users" took=1.5s
 ```
+
+Fields are printed as `key=value`. A key or value is quoted when it is empty or contains a space, `=`, a quote, or a non-printable character. Group fields print as `group.key=value`.
 
 #### JSON Format
 
 Structured JSON for production and log aggregators:
 
 ```json
-{"time":"2024-10-03T10:15:30Z","level":"INFO","msg":"application started","service":"api","version":"1.0"}
-{"time":"2024-10-03T10:15:31Z","level":"ERROR","msg":"database failed","error":"connection timeout"}
+{"time":"2024-10-03T10:15:30.654293575Z","level":"INFO","msg":"application started","service":"api","version":"1.0"}
+{"time":"2024-10-03T10:15:31.654402248Z","level":"ERROR","msg":"database connection failed","service":"api","version":"1.0","error":"connection timeout"}
 ```
 
 #### Text Format
@@ -186,8 +193,33 @@ Structured JSON for production and log aggregators:
 Plain key=value format:
 
 ```
-time=2024-10-03T10:15:30Z level=INFO msg="application started" service=api version=1.0
+time=2024-10-03T10:15:30.654Z level=INFO msg="application started" service=api version=1.0
 ```
+
+#### CLI Format
+
+Message-only output for command-line tools: no timestamp and no level. `NewCLILogger` writes to stderr and enables symbol prefixes and fields:
+
+```go
+logger := log.NewCLILogger()
+logger.Step("Building application")
+logger.Info("processed", "count", 42)
+logger.Warn("disk almost full")
+logger.Success("Build complete")
+logger.Failure("Push failed")
+```
+
+```
+• Building application
+• processed count=42
+⚠ disk almost full
+✓ Build complete
+✗ Push failed
+```
+
+`Success` and `Step` log at INFO and `Failure` logs at ERROR, so level filtering and hooks apply as for `Info` and `Error`. These three print the message only, never fields.
+
+With plain `WithFormat(log.FormatCLI)`, fields and symbols are off and a line is the message only. Add `WithCLIFields(true)` to print fields and `WithCLISymbols()` to print symbols. See [examples/cli](examples/cli/).
 
 ### Adding Context Fields
 
@@ -209,10 +241,12 @@ requestLogger.Info("processing request")
 
 ### Timestamp Configuration
 
-By default, all log formats include timestamps in RFC3339 format. You can customize or disable timestamps:
+By default, the console format prints timestamps in RFC3339 format. The JSON and text formats use slog's own time format, which includes fractional seconds. The CLI format prints no timestamp.
+
+`WithTimestampFormat` takes a Go time layout and applies to the console format only. `WithoutTimestamp` works for all formats.
 
 ```go
-// Custom timestamp format
+// Custom timestamp layout (console format only)
 logger := log.New(
     log.WithTimestampFormat(time.RFC3339Nano),
 )
@@ -226,10 +260,12 @@ logger := log.New(
 **Example output without timestamps:**
 
 ```
-Console: [INFO ] application started service=api
+Console: INFO  application started service=api
 JSON:    {"level":"INFO","msg":"application started","service":"api"}
 Text:    level=INFO msg="application started" service=api
 ```
+
+See [examples/no_timestamp](examples/no_timestamp/).
 
 ### Configuration Options
 
@@ -243,21 +279,26 @@ logger := log.New(
     log.WithTimestampFormat(time.RFC3339Nano),   // Custom timestamp format
     log.WithoutTimestamp(),                      // Disable timestamp output
     log.WithCaller(),                            // Enable caller info (file:line)
-    log.WithCallerSkip(2),                       // Adjust caller depth
+    log.WithCallerSkip(2),                       // Adjust caller depth (default 2)
+    log.WithStackTrace(log.ERROR),               // Add a stack trace to records at ERROR and above
     log.WithDefaultFields("key", "value"),       // Add default fields
 )
 ```
 
+`WithCallerSkip` matters only when you wrap the logger in your own helper: add one for each extra frame so the caller shown is the helper's caller. It has no effect on `NewHandler`, where slog finds the caller.
+
+`WithStackTrace` adds a `stacktrace` field holding the stack of the logging goroutine, including the logger's own frames.
+
 #### Environment Variables
 
-Configure the default logger via environment variables:
+`LOG_LEVEL` and `LOG_FORMAT` apply to every logger created with `New` or `NewHandler`, including the default logger, unless you pass `WithLevel` or `WithFormat`. The other variables apply only to a logger created with `FromEnv`:
 
 ```bash
-export LOG_LEVEL=debug              # trace, debug, info, warn, error, fatal
-export LOG_FORMAT=json              # console, json, text
+export LOG_LEVEL=debug              # trace, debug, info, warn, error, fatal (default: info)
+export LOG_FORMAT=json              # console, json, text, cli (default: console)
 export LOG_CALLER=true              # Enable caller information
 export LOG_CALLER_SKIP=2            # Adjust caller depth
-export LOG_TIMESTAMP_FORMAT=RFC3339 # Timestamp format
+export LOG_TIMESTAMP_FORMAT=2006-01-02T15:04:05Z07:00 # Go time layout (console format only)
 ```
 
 ```go
@@ -265,14 +306,24 @@ export LOG_TIMESTAMP_FORMAT=RFC3339 # Timestamp format
 logger := log.FromEnv()
 ```
 
+The default logger does not read `LOG_CALLER`, `LOG_CALLER_SKIP`, or `LOG_TIMESTAMP_FORMAT`. To apply them to the package-level functions, call `log.SetDefault(log.FromEnv())`.
+
+`NewCLILogger` ignores `LOG_LEVEL` and `LOG_FORMAT`.
+
 ### Advanced Features
 
 #### Log Rotation
 
-Automatically rotate logs based on size, age, and backup count:
+Rotate the log file when it reaches a size limit. Rotation needs a log file passed with `WithWriter`. Open the file, pass it, and close the logger on shutdown:
 
 ```go
+f, err := os.OpenFile("app.log", os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+if err != nil {
+    return err
+}
+
 logger := log.New(
+    log.WithWriter(f),
     log.WithRotation(
         100,  // MaxSize: 100 MB
         7,    // MaxBackups: keep 7 old files
@@ -280,7 +331,15 @@ logger := log.New(
         true, // Compress: gzip old files
     ),
 )
+defer logger.Close()
 ```
+
+- Rotated files are named `<file>.<timestamp>`, or `<file>.<timestamp>.gz` when compressed, for example `app.log.2024-10-03T10-15-30.000000000.gz`.
+- The logger takes over the file. On rotation it closes the file, renames it, and reopens it by path, so do not write to your own handle afterwards.
+- `Close` waits for background compression and closes the file.
+- Only the size limit triggers a rotation. The backup count and the age decide which backups are deleted when a rotation happens.
+- If the log file cannot be reopened after a rotation, that record is lost and the next record tries again. Other failures are reported on stderr and logging continues.
+- Stdout and stderr are never rotated, also when they are redirected to a file. Other writers that are not regular files, such as a pipe or several writers passed to `WithWriters`, are used as they are.
 
 #### Sampling
 
@@ -295,6 +354,8 @@ logger := log.New(
 )
 ```
 
+Sampling counts records below ERROR. Records at ERROR and above are always written and are not counted. Hooks see every record, including those sampling drops.
+
 #### Buffered Writing
 
 Buffer logs for better performance with periodic flushing:
@@ -306,12 +367,21 @@ logger := log.New(
         100*time.Millisecond,    // Flush every 100ms
     ),
 )
-// Automatically flushes on ERROR and FATAL
+defer logger.Close() // Flushes buffered output
+```
+
+Output is flushed on the interval, by `logger.Flush()`, and at once after every record at ERROR or above, including FATAL. Call `Close` before the program exits, or buffered records can be lost.
+
+For a handler from `NewHandler`, the returned `slog.Handler` implements `io.Closer` and has a `Flush() error` method:
+
+```go
+handler := log.NewHandler(log.WithBuffer(8192, 100*time.Millisecond))
+defer handler.(io.Closer).Close()
 ```
 
 #### Multiple Writers (Fan-out)
 
-Write logs to multiple destinations simultaneously:
+Write each record to several destinations. The writers are written one after the other in the given order, and the first one that returns an error stops the rest for that record:
 
 ```go
 logger := log.New(
@@ -328,7 +398,7 @@ logger := log.New(
 Register hooks to intercept log entries (e.g., send errors to Sentry):
 
 ```go
-// Global hook (affects all loggers)
+// Global hook (affects all loggers, including those created earlier)
 log.RegisterHook(func(entry *log.Entry) error {
     if entry.Level >= log.ERROR {
         sentry.CaptureException(entry.Error)
@@ -344,6 +414,8 @@ logger := log.New(
     }),
 )
 ```
+
+Global hooks run first, then the logger's own hooks. A hook that returns an error drops the record. `Entry.Fields` holds the logger's own fields (from `WithDefaultFields` and `WithFields`) followed by the fields of the call.
 
 #### Context Integration
 
@@ -365,11 +437,21 @@ log.FromContext(context.Background()).Info("uses default")
 Avoid expensive operations when log level is disabled:
 
 ```go
-log.Debug("data dump", log.Lazy(func() interface{} {
+log.Debug("data dump", log.Lazy(func() any {
     return expensiveSerialize(data)
 }))
 // Function only called if DEBUG level is enabled
 ```
+
+`log.Lazy` as an argument prints with an empty key, for example `=value` in the console format. To give the value a name, use its `Value`:
+
+```go
+log.Debug("data dump", slog.Any("dump", log.Lazy(func() any {
+    return expensiveSerialize(data)
+}).Value))
+```
+
+In `WithFields` or `WithDefaultFields`, the function runs once, when the logger is created, and the result is reused for every record.
 
 ### Testing Support
 
@@ -381,7 +463,7 @@ func TestMyFunction(t *testing.T) {
     logger, hook := log.NewTestLogger()
     
     // Use logger in your code
-    myFunction(logger)
+    myFunction(logger.Logger)
     
     // Assert on captured logs
     assert.Equal(t, 3, hook.Count())
@@ -415,7 +497,7 @@ log.SetExitHandler(func(code int) {
 For slog-first workflows, create a handler directly and use it with `slog.New()`:
 
 ```go
-handler := log.NewSlogHandler(
+handler := log.NewHandler(
     log.WithLevel(log.DEBUG),
     log.WithFormat(log.FormatJSON),
     log.WithDefaultFields("service", "api", "version", "1.0"),
@@ -425,7 +507,7 @@ logger := slog.New(handler)
 logger.Info("using slog with enhanced features")
 ```
 
-All options work with `NewSlogHandler()`:
+All options work with `NewHandler()`:
 - Log levels, formats, and writers
 - Rotation, sampling, and buffering
 - Hooks and caller information
@@ -448,13 +530,7 @@ slogLogger := logger.Slog()
 
 ## Performance
 
-Benchmarks show minimal overhead compared to raw slog:
-
-```
-BenchmarkLoggerInfo-8        2920038    401.2 ns/op    1363 B/op    5 allocs/op
-BenchmarkSlogInfo-8          2310099    524.9 ns/op     240 B/op    0 allocs/op
-BenchmarkLoggerDisabled-8   38244826     29.9 ns/op       8 B/op    0 allocs/op
-```
+Run the benchmarks with `go test -bench . -benchmem`.
 
 ## Examples
 
@@ -466,6 +542,9 @@ See the [examples](examples/) directory for complete working examples:
 - [Testing](examples/testing/)
 - [Hooks integration](examples/hooks/)
 - [Context usage](examples/context/)
+- [CLI output](examples/cli/)
+- [Dynamic log levels](examples/dynamic_level/)
+- [Logging without timestamps](examples/no_timestamp/)
 
 ## Best Practices
 

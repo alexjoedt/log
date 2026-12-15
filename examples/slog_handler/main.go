@@ -9,7 +9,7 @@ import (
 
 func main() {
 	// Create handler with log package features
-	handler := log.NewSlogHandler(
+	handler := log.NewHandler(
 		log.WithLevel(log.DEBUG),
 		log.WithFormat(log.FormatJSON),
 		log.WithWriter(os.Stdout),
@@ -23,7 +23,7 @@ func main() {
 	logger.Warn("warning message", "user_id", 12345)
 
 	// Can also use with console format
-	consoleHandler := log.NewSlogHandler(
+	consoleHandler := log.NewHandler(
 		log.WithLevel(log.INFO),
 		log.WithFormat(log.FormatConsole),
 		log.WithWriter(os.Stdout),

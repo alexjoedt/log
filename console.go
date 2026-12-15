@@ -160,7 +160,7 @@ func (h *consoleHandler) formatLevel(level Level) string {
 	if h.useColors {
 		return fmt.Sprintf("%s%s%s", color, levelStr, colorReset)
 	}
-	return fmt.Sprintf("%s", levelStr)
+	return levelStr
 }
 
 // appendSpaced appends a preceded by a space, or nothing if a renders nothing.

@@ -23,7 +23,7 @@
 //
 // For slog-first workflows, create a handler directly:
 //
-//	handler := log.NewSlogHandler(
+//	handler := log.NewHandler(
 //	    log.WithLevel(log.DEBUG),
 //	    log.WithFormat(log.FormatJSON),
 //	    log.WithDefaultFields("service", "api"),
@@ -80,7 +80,8 @@ func (l Level) String() string {
 	}
 }
 
-// ToSlogLevel converts our Level to slog.Level
+// ToSlogLevel converts our Level to slog.Level.
+//
 // Deprecated: Use Level() method instead to satisfy slog.Leveler interface.
 func (l Level) ToSlogLevel() slog.Level {
 	return slog.Level(l)
@@ -102,9 +103,10 @@ const (
 	FormatJSON Format = "json"
 	// FormatText is plain key=value format
 	FormatText Format = "text"
-	// FormatCLI is clean CLI output with symbols and no timestamps.
-	// Structured key=value fields are appended after the message by default;
-	// use WithCLIFields(false) to suppress them.
+	// FormatCLI is clean CLI output without timestamps or levels. Structured
+	// key=value fields are left out unless WithCLIFields(true) is set;
+	// NewCLILogger sets it. Symbol prefixes need WithCLISymbols, which
+	// NewCLILogger also sets.
 	FormatCLI Format = "cli"
 )
 
@@ -247,9 +249,9 @@ type LazyFunc func() any
 // When the value is passed to WithFields, WithDefaultFields or slog's With
 // instead, it is evaluated once, when the derived logger is created, and the
 // result is reused for every record.
-// The attribute has an empty key, so the console, CLI and text formats
-// print it as =value; use slog.Any("key", log.Lazy(fn).Value) to give it a
-// name.
+// The attribute has an empty key, so the console and CLI formats print it as
+// =value, the text format as ""=value and JSON as "":value; use
+// slog.Any("key", log.Lazy(fn).Value) to give it a name.
 func Lazy(fn LazyFunc) slog.Attr {
 	return slog.Any("", &lazyValue{fn: fn})
 }
@@ -323,7 +325,7 @@ func FromContext(ctx context.Context) *Logger {
 //   - "info", "inf" -> INFO
 //   - "warn", "warning" -> WARN
 //   - "error", "err" -> ERROR
-//   - "fatal", "fat", "ftl" -> FATAL
+//   - "fatal", "fat", "fatl", "ftl" -> FATAL
 //
 // If the input doesn't match any recognized level, it returns ERROR as the default.
 func ParseLogLevel(levelStr string) Level {
