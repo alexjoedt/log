@@ -12,12 +12,12 @@ A production-ready logging package for Go that wraps `log/slog` with enhanced fe
 📊 **Multiple Formats** - Console, JSON, Text, and CLI formats  
 🎯 **Six Log Levels** - TRACE, DEBUG, INFO, WARN, ERROR, FATAL  
 🔧 **Functional Options API** - Intuitive configuration with option functions  
-🔄 **Log Rotation** - Automatic rotation by size, age, and backup count  
+🔄 **Log Rotation** - Rotate at a size limit and keep backups by count and age  
 📦 **Buffered Writing** - Configurable buffering with auto-flush  
 🎣 **Hooks System** - Pre-log hooks for integration (Sentry, metrics, etc.)  
 🎲 **Sampling** - Control log volume with smart sampling  
 🧪 **Testing Support** - Built-in test logger with capture hooks  
-🚀 **Low Cost per Call** - A disabled level costs about 24 ns and no allocations  
+🚀 **Low Cost per Call** - Records below the log level are dropped before they are formatted  
 🔌 **Context Integration** - First-class context.Context support  
 🌍 **Environment Config** - Configure via environment variables  
 🔥 **Dynamic Log Levels** - Change levels at runtime without restart (slog.Leveler support)  
@@ -35,13 +35,17 @@ Requires Go 1.26 or later.
 ```go
 package main
 
-import "github.com/alexjoedt/log"
+import (
+    "errors"
+
+    "github.com/alexjoedt/log"
+)
 
 func main() {
     // Use package-level functions with sensible defaults
     log.Info("application started")
     log.Debug("processing", "count", 42)
-    log.Error("something failed", "error", err)
+    log.Error("something failed", "error", errors.New("disk full"))
 }
 ```
 
@@ -304,11 +308,13 @@ logger := log.FromEnv()
 
 The default logger does not read `LOG_CALLER`, `LOG_CALLER_SKIP`, or `LOG_TIMESTAMP_FORMAT`. To apply them to the package-level functions, call `log.SetDefault(log.FromEnv())`.
 
+`NewCLILogger` ignores `LOG_LEVEL` and `LOG_FORMAT`.
+
 ### Advanced Features
 
 #### Log Rotation
 
-Rotate logs based on size, age, and backup count. Rotation needs a regular file: the default writer is stderr, which is never rotated. Open the file, pass it with `WithWriter`, and close the logger on shutdown:
+Rotate the log file when it reaches a size limit. Rotation needs a log file passed with `WithWriter`. Open the file, pass it, and close the logger on shutdown:
 
 ```go
 f, err := os.OpenFile("app.log", os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
@@ -331,8 +337,9 @@ defer logger.Close()
 - Rotated files are named `<file>.<timestamp>`, or `<file>.<timestamp>.gz` when compressed, for example `app.log.2024-10-03T10-15-30.000000000.gz`.
 - The logger takes over the file. On rotation it closes the file, renames it, and reopens it by path, so do not write to your own handle afterwards.
 - `Close` waits for background compression and closes the file.
-- If a rotation step fails, the logger reports it on stderr and keeps logging.
-- Any other writer, such as stderr, a pipe, or several writers passed to `WithWriters`, is used as is without rotation.
+- Only the size limit triggers a rotation. The backup count and the age decide which backups are deleted when a rotation happens.
+- If the log file cannot be reopened after a rotation, that record is lost and the next record tries again. Other failures are reported on stderr and logging continues.
+- Stdout and stderr are never rotated, also when they are redirected to a file. Other writers that are not regular files, such as a pipe or several writers passed to `WithWriters`, are used as they are.
 
 #### Sampling
 
@@ -374,7 +381,7 @@ defer handler.(io.Closer).Close()
 
 #### Multiple Writers (Fan-out)
 
-Write logs to multiple destinations simultaneously:
+Write each record to several destinations. The writers are written one after the other in the given order, and the first one that returns an error stops the rest for that record:
 
 ```go
 logger := log.New(
@@ -456,7 +463,7 @@ func TestMyFunction(t *testing.T) {
     logger, hook := log.NewTestLogger()
     
     // Use logger in your code
-    myFunction(logger)
+    myFunction(logger.Logger)
     
     // Assert on captured logs
     assert.Equal(t, 3, hook.Count())
@@ -523,15 +530,7 @@ slogLogger := logger.Slog()
 
 ## Performance
 
-Run with `go test -bench 'BenchmarkLoggerInfo$|BenchmarkSlogInfo$|BenchmarkLoggerDisabledLevel$' -benchmem` (AMD Ryzen 5 2600, Go 1.26). The first two write to an in-memory buffer, which dominates their time. `BenchmarkLoggerInfo` uses the console format and `BenchmarkSlogInfo` uses slog's JSON handler.
-
-```
-BenchmarkLoggerInfo-12             109353    11613 ns/op    1294 B/op    2 allocs/op
-BenchmarkSlogInfo-12               101526    12062 ns/op     338 B/op    0 allocs/op
-BenchmarkLoggerDisabledLevel-12  46629140    24.02 ns/op       8 B/op    0 allocs/op
-```
-
-The logger takes about as long per call as raw slog here, but it allocates more per call. A disabled level costs about 24 ns.
+Run the benchmarks with `go test -bench . -benchmem`.
 
 ## Examples
 
