@@ -392,7 +392,7 @@ func NewSlogHandler(opts ...Option) slog.Handler {
 //   - WithLevel, WithFormat, WithWriter
 //   - WithRotation, WithSampling, WithBuffer
 //   - WithHook, WithCaller, WithoutTimestamp
-//   - WithDefaultFields (applied via handler.WithAttrs)
+//   - WithDefaultFields (same argument rules as New)
 //
 // Example usage:
 //
@@ -424,29 +424,7 @@ func NewHandler(opts ...Option) slog.Handler {
 		opt(config)
 	}
 
-	// Build the handler
-	var handler slog.Handler = buildHandler(config)
-
-	// Apply default fields to handler if configured
-	if len(config.DefaultFields) > 0 {
-		var attrs []slog.Attr
-		for i := 0; i < len(config.DefaultFields); i += 2 {
-			if i+1 < len(config.DefaultFields) {
-				key, ok := config.DefaultFields[i].(string)
-				if !ok {
-					// Convert non-string keys to string
-					key = slog.AnyValue(config.DefaultFields[i]).String()
-				}
-				value := config.DefaultFields[i+1]
-				attrs = append(attrs, slog.Any(key, value))
-			}
-		}
-		if len(attrs) > 0 {
-			handler = handler.WithAttrs(attrs)
-		}
-	}
-
-	return handler
+	return slog.New(buildHandler(config)).With(config.DefaultFields...).Handler()
 }
 
 // Slog returns the underlying *slog.Logger for compatibility.
