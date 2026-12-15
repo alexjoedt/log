@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"log/slog"
+	"os"
 	"regexp"
 	"strings"
 	"sync"
@@ -343,5 +344,58 @@ func TestConcurrentWritesToMultipleWriters(t *testing.T) {
 	checkLines(t, buf1.String(), "INFO  msg", endsWithIField)
 	if buf1.String() != buf2.String() {
 		t.Error("writers diverged")
+	}
+}
+
+func TestNoColoursWhenStderrIsRedirected(t *testing.T) {
+	tests := []struct {
+		name string
+		opts []Option
+	}{
+		{"console", []Option{WithFormat(FormatConsole)}},
+		{"cli", []Option{WithFormat(FormatCLI), WithCLISymbols()}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			read := captureStderr(t)
+			l := New(append(tc.opts, WithWriter(os.Stderr))...)
+			l.Info("msg")
+
+			out := read()
+			if out == "" {
+				t.Fatal("nothing written")
+			}
+			if strings.Contains(out, "\x1b") {
+				t.Errorf("escape sequence in redirected output: %q", out)
+			}
+		})
+	}
+}
+
+func TestIsTerminalFalseForNonTerminals(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	defer w.Close()
+
+	if isTerminal(w) {
+		t.Error("pipe reported as terminal")
+	}
+	if isTerminal(&bytes.Buffer{}) {
+		t.Error("buffer reported as terminal")
+	}
+}
+
+func TestIsTerminalTrueForCharacterDevice(t *testing.T) {
+	f, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		t.Skipf("cannot open %s: %v", os.DevNull, err)
+	}
+	defer f.Close()
+
+	if !isTerminal(f) {
+		t.Error("character device not reported as terminal")
 	}
 }

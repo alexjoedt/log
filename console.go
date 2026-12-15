@@ -50,24 +50,14 @@ func newConsoleHandler(w io.Writer, config *Config) *consoleHandler {
 	}
 }
 
-// isTerminal detects if the writer is a terminal (TTY).
+// ponytail: character-device check, so /dev/null also counts; use golang.org/x/term if that ever matters.
 func isTerminal(w io.Writer) bool {
-	// Check if writer is os.Stdout or os.Stderr
-	if f, ok := w.(*os.File); ok {
-		// Check if it's a terminal using file descriptor
-		fd := f.Fd()
-		return isatty(int(fd))
+	f, ok := w.(*os.File)
+	if !ok {
+		return false
 	}
-	return false
-}
-
-// isatty checks if a file descriptor is a terminal.
-// This is a simplified version - for production use a library like mattn/go-isatty
-func isatty(fd int) bool {
-	// Simple check for Unix-like systems
-	var termios [128]byte
-	_, _, errno := syscallTermios(fd, &termios)
-	return errno == 0
+	info, err := f.Stat()
+	return err == nil && info.Mode()&os.ModeCharDevice != 0
 }
 
 // Enabled reports whether the handler handles records at the given level.
@@ -334,15 +324,4 @@ func (h *consoleHandler) WithGroup(name string) slog.Handler {
 		preformatted: h.preformatted,
 		groups:       newGroups,
 	}
-}
-
-// syscallTermios is a platform-specific syscall for terminal detection.
-// For simplicity, we'll implement a basic version.
-func syscallTermios(fd int, termios *[128]byte) (uintptr, uintptr, int) {
-	// This is a simplified placeholder
-	// In production, use golang.org/x/term or mattn/go-isatty
-	if fd == int(os.Stdout.Fd()) || fd == int(os.Stderr.Fd()) {
-		return 0, 0, 0
-	}
-	return 0, 0, 1
 }
