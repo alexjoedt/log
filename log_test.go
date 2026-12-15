@@ -729,7 +729,9 @@ func TestNewSlogHandler(t *testing.T) {
 		if !strings.Contains(output, "app") {
 			t.Error("Expected 'app' field to be included")
 		}
-		// Orphan field should be ignored
+		if !strings.Contains(output, `"!BADKEY":"orphan"`) {
+			t.Errorf("Expected orphan argument as !BADKEY, got %q", output)
+		}
 	})
 
 	t.Run("handles non-string keys in default fields", func(t *testing.T) {
@@ -787,6 +789,45 @@ func TestNewSlogHandlerFeatureParity(t *testing.T) {
 			t.Error("Both outputs should contain 'key'")
 		}
 	})
+}
+
+func TestNewHandlerDefaultFieldsMatchNew(t *testing.T) {
+	tests := []struct {
+		name string
+		args []any
+		want string
+	}{
+		{"key value pairs", []any{"service", "api", "version", "1.0"}, `"service":"api"`},
+		{"single attr", []any{slog.String("service", "api")}, `"service":"api"`},
+		{"several attrs", []any{slog.String("service", "api"), slog.Int("port", 80)}, `"port":80`},
+		{"mixed", []any{"service", "api", slog.Int("port", 80), "env", "dev"}, `"env":"dev"`},
+		{"odd trailing argument", []any{"service", "api", "orphan"}, `"!BADKEY":"orphan"`},
+		{"non-string key", []any{123, "numeric_key"}, `"!BADKEY":123`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var viaNew, viaHandler bytes.Buffer
+			New(
+				WithFormat(FormatJSON),
+				WithWriter(&viaNew),
+				WithoutTimestamp(),
+				WithDefaultFields(tt.args...),
+			).Info("message")
+			slog.New(NewHandler(
+				WithFormat(FormatJSON),
+				WithWriter(&viaHandler),
+				WithoutTimestamp(),
+				WithDefaultFields(tt.args...),
+			)).Info("message")
+
+			if viaNew.String() != viaHandler.String() {
+				t.Errorf("NewHandler output differs from New:\n new:     %s handler: %s", viaNew.String(), viaHandler.String())
+			}
+			if !strings.Contains(viaHandler.String(), tt.want) {
+				t.Errorf("output %q does not contain %s", viaHandler.String(), tt.want)
+			}
+		})
+	}
 }
 
 func TestLevelImplementsSlogLeveler(t *testing.T) {
