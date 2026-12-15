@@ -196,7 +196,10 @@ func WithDefaultFields(args ...any) Option {
 // WithStackTrace adds a "stacktrace" attribute to every record at level or
 // above. Its value is the stack of the logging goroutine, including the
 // logger's own frames. In the console, CLI and text formats it is printed as
-// one quoted value with escaped newlines.
+// one quoted value with escaped newlines; the CLI format shows fields only
+// with WithCLIFields(true) or NewCLILogger. The stack is captured before
+// sampling decides, so with WithSampling a dropped record below ERROR still
+// pays for it.
 func WithStackTrace(level Level) Option {
 	return func(c *Config) {
 		c.EnableStackTrace = level
