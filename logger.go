@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"runtime"
+	"runtime/debug"
 	"slices"
 	"sync"
 	"time"
@@ -57,6 +58,7 @@ type Config struct {
 	CallerSkip       int
 	DefaultFields    []any
 	EnableStackTrace Level // Show stack trace for this level and above
+	stackTrace       bool  // set by WithStackTrace; EnableStackTrace's zero value is INFO
 
 	// Rotation settings
 	Rotation *RotationConfig
@@ -191,10 +193,14 @@ func WithDefaultFields(args ...any) Option {
 	}
 }
 
-// WithStackTrace enables stack traces for the given level and above.
+// WithStackTrace adds a "stacktrace" attribute to every record at level or
+// above. Its value is the stack of the logging goroutine, including the
+// logger's own frames. In the console, CLI and text formats it is printed as
+// one quoted value with escaped newlines.
 func WithStackTrace(level Level) Option {
 	return func(c *Config) {
 		c.EnableStackTrace = level
+		c.stackTrace = true
 	}
 }
 
@@ -331,7 +337,13 @@ func buildHandler(config *Config) *hookHandler {
 	}
 
 	// Always wrap: global hooks may be registered after this handler is built.
-	return &hookHandler{handler: handler, hooks: config.Hooks, out: out}
+	return &hookHandler{
+		handler:    handler,
+		hooks:      config.Hooks,
+		out:        out,
+		stackTrace: config.stackTrace,
+		stackLevel: config.EnableStackTrace.ToSlogLevel(),
+	}
 }
 
 // New creates a new Logger with the given options.
@@ -530,9 +542,6 @@ func (l *Logger) log(ctx context.Context, level Level, msg string, args ...any) 
 
 	// If this is a FATAL level, call exit handler
 	if level == FATAL {
-		if l.config.EnableStackTrace >= FATAL {
-			// TODO: Add stack trace
-		}
 		_ = l.Flush()
 		getExitHandler()(1)
 	}
@@ -645,6 +654,9 @@ type hookHandler struct {
 	hooks   []Hook
 	out     *output
 
+	stackTrace bool
+	stackLevel slog.Level
+
 	// State from WithAttrs and WithGroup, so entries carry the logger's fields.
 	fields []any
 	err    error
@@ -667,6 +679,12 @@ func (h *hookHandler) Enabled(ctx context.Context, level slog.Level) bool {
 }
 
 func (h *hookHandler) Handle(ctx context.Context, r slog.Record) error {
+	if h.stackTrace && r.Level >= h.stackLevel {
+		r = r.Clone()
+		// ponytail: whole goroutine stack including the logger's frames; trim them if anyone minds.
+		r.AddAttrs(slog.String("stacktrace", string(debug.Stack())))
+	}
+
 	global := getGlobalHooks()
 	if len(global)+len(h.hooks) == 0 {
 		return h.handleAndFlush(ctx, r)
