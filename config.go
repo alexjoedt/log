@@ -54,7 +54,9 @@ func getEnvInt(key string, defaultValue int) int {
 //   - LOG_FORMAT: json, text, console, cli (default: console)
 //   - LOG_CALLER: true/false - enable caller info (default: false)
 //   - LOG_CALLER_SKIP: number - adjust caller depth (default: 2)
-//   - LOG_TIMESTAMP_FORMAT: time layout for timestamps (default: RFC3339)
+//   - LOG_TIMESTAMP_FORMAT: Go time layout for the console format's timestamps,
+//     such as 2006-01-02T15:04:05Z07:00 (default: RFC3339). The JSON and text
+//     formats use slog's own time format.
 func FromEnv() *Logger {
 	var opts []Option
 
@@ -77,9 +79,11 @@ func FromEnv() *Logger {
 	return New(opts...)
 }
 
-// WithCLISymbols enables or disables symbol prefixes for CLI format output.
-// Symbols include ✓ for success, ✗ for failure, ⚠ for warnings, etc.
-// This option only affects FormatCLI.
+// WithCLISymbols enables a symbol prefix on every line of CLI format output;
+// without it, lines are the message only. The symbol follows the level: ✓ for
+// Success, ✗ for Failure, ERROR and FATAL, ⚠ for WARN, • for INFO and Step, and
+// → for DEBUG and TRACE. NewCLILogger enables it. This option only affects
+// FormatCLI.
 func WithCLISymbols() Option {
 	return func(c *Config) {
 		c.CLISymbols = true
@@ -87,9 +91,10 @@ func WithCLISymbols() Option {
 }
 
 // WithCLIFields controls whether structured key=value fields are appended to
-// log lines when using FormatCLI. Pass false to suppress all fields and render
-// only the message (the original minimal CLI behaviour).
-// Defaults to true for loggers using FormatCLI unless explicitly disabled.
+// log lines when using FormatCLI. It defaults to false for loggers created with
+// New or NewHandler, so WithFormat(FormatCLI) alone prints the message only.
+// NewCLILogger sets it to true; pass false to suppress fields there. Success,
+// Failure and Step never print fields.
 func WithCLIFields(enabled bool) Option {
 	return func(c *Config) {
 		c.CLIFields = enabled
